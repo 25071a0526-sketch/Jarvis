@@ -106,6 +106,24 @@ class Prefs(context: Context) {
             prefs.edit().putLong(KEY_WARM_IDLE_TIMEOUT_MS, value.coerceAtLeast(10_000L)).apply()
         }
 
+    var hapticsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_HAPTICS_ENABLED, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_HAPTICS_ENABLED, value).apply()
+        }
+
+    var themeMode: String
+        get() = prefs.getString(KEY_THEME_MODE, "dark") ?: "dark"
+        set(value) {
+            prefs.edit().putString(KEY_THEME_MODE, value).apply()
+        }
+
+    var onboardingCompleted: Boolean
+        get() = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, value).apply()
+        }
+
     companion object {
         private const val PREFS_NAME = "jarvis_prefs"
         private const val KEY_PRIMARY_WAKE_NAME = "primary_wake_name"
@@ -119,6 +137,9 @@ class Prefs(context: Context) {
         private const val KEY_LLM_MODEL_TIER = "llm_model_tier"
         private const val KEY_LLM_N_CTX = "llm_n_ctx"
         private const val KEY_WARM_IDLE_TIMEOUT_MS = "warm_idle_timeout_ms"
+        private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
 
         private const val DEFAULT_PRIMARY_WAKE_NAME = "Hey Jarvis"
         private const val DEFAULT_TTS_VOICE = "en_US"

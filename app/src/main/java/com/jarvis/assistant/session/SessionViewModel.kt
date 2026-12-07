@@ -14,6 +14,8 @@ class SessionViewModel(app: Application) : AndroidViewModel(app) {
     val liveTranscript: StateFlow<String> = orchestrator.liveTranscript
     val lastReply: StateFlow<String> = orchestrator.lastReply
     val amplitude: StateFlow<Float> = orchestrator.amplitude
+    val chatBubbles: StateFlow<List<SessionChatBubble>> = orchestrator.chatBubbles
+    val timeline: StateFlow<List<TimelineStep>> = orchestrator.timeline
     val effects: SharedFlow<SessionEffect> = orchestrator.effects
 
     fun onPushToTalk() {

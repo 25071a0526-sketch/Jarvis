@@ -22,6 +22,7 @@ import com.jarvis.assistant.session.SessionOrchestrator
 import com.jarvis.assistant.session.SessionState
 import com.jarvis.assistant.session.SessionTimeouts
 import com.jarvis.assistant.session.SessionTrigger
+import com.jarvis.assistant.tools.FileToolsApi
 import com.jarvis.assistant.tools.SystemToolsApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,8 +94,19 @@ class SessionFlowTest {
             timeouts = shortTimeouts,
             systemTools = object : SystemToolsApi {
                 override fun setTorch(on: Boolean) = com.jarvis.assistant.accessibility.DispatchResult("Torch on.", true)
-                override fun setVolume(level: Int) = com.jarvis.assistant.accessibility.DispatchResult("Volume set.", true)
+                override fun setVolume(level: Int, stream: String) = com.jarvis.assistant.accessibility.DispatchResult("Volume set.", true)
                 override fun setAlarm(hour: Int, minute: Int, label: String) = com.jarvis.assistant.accessibility.DispatchResult("Alarm set.", true)
+            },
+            fileTools = object : FileToolsApi {
+                override fun createFile(name: String, content: String, format: String) = true to "Saved $name."
+                override fun createFolder(name: String) = true to "Created $name."
+                override fun appendFile(name: String, content: String) = true to "Updated $name."
+                override fun overwriteFile(name: String, content: String, format: String) = true to "Saved $name."
+                override fun renameFile(oldName: String, newName: String) = true to "Renamed."
+                override fun moveFile(name: String, targetFolder: String) = true to "Moved."
+                override fun copyFile(name: String, targetName: String) = true to "Copied."
+                override fun deleteFile(name: String) = true to "Deleted $name."
+                override fun listFiles(folder: String) = true to "Files: notes.txt."
             }
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -182,30 +194,28 @@ class SessionFlowTest {
     @Test
     fun openAppAllowDeclineAndTimeout() = runBlocking {
         val allow = buildHarness(
-            transcripts = listOf("open Settings"),
-            llmOutputs = listOf("""{"tool":"open_app","args":{"app_name":"Settings"}}"""),
+            transcripts = listOf("remove file notes.txt"),
+            llmOutputs = listOf("""{"tool":"file_op","args":{"op":"delete","name":"notes.txt"}}"""),
             records = listOf(RecordResult.Speech(shortArrayOf(1))),
             consentAnswer = true
         )
         allow.orchestrator.startSession(SessionTrigger.PushToTalk)
         awaitIdle(allow.orchestrator)
-        assertTrue(allow.tts.spokenTexts.contains("Opening Settings."))
-        assertEquals(1, allow.gateway.launchCount)
+        assertTrue(allow.tts.spokenTexts.contains("Deleted notes.txt."))
 
         val deny = buildHarness(
-            transcripts = listOf("open Settings"),
-            llmOutputs = listOf("""{"tool":"open_app","args":{"app_name":"Settings"}}"""),
+            transcripts = listOf("remove file notes.txt"),
+            llmOutputs = listOf("""{"tool":"file_op","args":{"op":"delete","name":"notes.txt"}}"""),
             records = listOf(RecordResult.Speech(shortArrayOf(1))),
             consentAnswer = false
         )
         deny.orchestrator.startSession(SessionTrigger.PushToTalk)
         awaitIdle(deny.orchestrator)
         assertTrue(deny.tts.spokenTexts.contains("Cancelled."))
-        assertEquals(0, deny.gateway.launchCount)
 
         val timeout = buildHarness(
-            transcripts = listOf("open Settings"),
-            llmOutputs = listOf("""{"tool":"open_app","args":{"app_name":"Settings"}}"""),
+            transcripts = listOf("remove file notes.txt"),
+            llmOutputs = listOf("""{"tool":"file_op","args":{"op":"delete","name":"notes.txt"}}"""),
             records = listOf(RecordResult.Speech(shortArrayOf(1))),
             consentAnswer = false,
             consentDelayMs = 150L

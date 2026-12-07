@@ -1,16 +1,13 @@
 package com.jarvis.assistant.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +19,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -32,8 +30,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -50,8 +51,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +66,7 @@ import com.jarvis.assistant.permissions.PermissionState
 import com.jarvis.assistant.session.SessionState
 import com.jarvis.assistant.wake.WakeStatus
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     state: SessionState,
@@ -76,11 +81,17 @@ fun DashboardScreen(
     wakeNames: List<String>,
     primaryWakeName: String,
     sttLanguage: String,
+    hasMultilingualStt: Boolean,
     llmTierOverride: String,
+    idleUnloadSec: Long,
+    hapticsEnabled: Boolean,
+    themeMode: String,
     isDebuggable: Boolean,
     onToggleWake: (Boolean) -> Unit,
     onPushToTalk: () -> Unit,
+    onQuickCommand: (String) -> Unit,
     onRequestMic: () -> Unit,
+    onRequestNotifications: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenAppInfoSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -91,8 +102,12 @@ fun DashboardScreen(
     onImportModel: () -> Unit,
     onSelectSttLanguage: (String) -> Unit,
     onSelectLlmTier: (String) -> Unit,
+    onCycleIdleUnload: () -> Unit,
+    onToggleHaptics: (Boolean) -> Unit,
+    onCycleTheme: () -> Unit,
     onAddBlockedPackage: (String) -> Unit,
     onAddWakeName: (String) -> Unit,
+    onOpenOnboarding: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     wakeAssetMissingFor: Set<String>,
     modifier: Modifier = Modifier
@@ -100,29 +115,15 @@ fun DashboardScreen(
     var safetyExpanded by rememberSaveable { mutableStateOf(false) }
     var showOemGuide by rememberSaveable { mutableStateOf(false) }
     var showRestrictedGuide by rememberSaveable { mutableStateOf(false) }
+    var showCapabilitiesSheet by rememberSaveable { mutableStateOf(false) }
     var newWakeInput by remember { mutableStateOf("") }
     var newBlockedPkgInput by remember { mutableStateOf("") }
 
+    val haptic = LocalHapticFeedback.current
     val primaryAmber = MaterialTheme.colorScheme.primary
     val isIdle = state is SessionState.Idle
     val isPreparingModels = modelProgress.isBusy
     val talkEnabled = (!isIdle) || (permState.modelsReady && !isPreparingModels)
-
-    val glowAlpha = if (isIdle && talkEnabled) {
-        val transition = rememberInfiniteTransition(label = "ptt_glow")
-        val animated by transition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 0.8f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2500),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "ptt_glow_alpha"
-        )
-        animated
-    } else {
-        0f
-    }
 
     val pttInteractionSource = remember { MutableInteractionSource() }
     val pttPressed by pttInteractionSource.collectIsPressedAsState()
@@ -133,63 +134,121 @@ fun DashboardScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Zone 1: Top thin strip
-        val dotColor = if ((wakeStatus == WakeStatus.Active || wakeStatus == WakeStatus.Paused) &&
-            wakeServiceEnabled
-        ) {
-            primaryAmber
-        } else {
-            Color(0xFF8E8E93)
-        }
-        val zone1Text = if (wakeStatus == WakeStatus.Error) {
-            "Wake word unavailable"
-        } else {
-            "Listening for '$primaryWakeName'"
-        }
+        // Top Zone: Wake strip + Live 6-pill Status Card
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val dotColor = if ((wakeStatus == WakeStatus.Active || wakeStatus == WakeStatus.Paused) &&
+                wakeServiceEnabled
+            ) {
+                primaryAmber
+            } else {
+                Color(0xFF8E8E93)
+            }
+            val zone1Text = if (wakeStatus == WakeStatus.Error) {
+                "Wake word unavailable"
+            } else {
+                "Wake: '$primaryWakeName'"
+            }
 
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Text(
-                        text = zone1Text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                        )
+                        Text(
+                            text = zone1Text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Switch(
+                        checked = wakeServiceEnabled,
+                        onCheckedChange = onToggleWake,
+                        modifier = Modifier.semantics { contentDescription = "Toggle wake word service" }
                     )
                 }
-                Switch(
-                    checked = wakeServiceEnabled,
-                    onCheckedChange = onToggleWake
-                )
+            }
+
+            // Live Status Card (Accessibility, Mic, Notifications, Overlay, Battery, Models)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StatusPill(
+                        label = "A11y",
+                        color = when {
+                            permState.accessibilityConnected -> JarvisTokens.StatusGreen
+                            permState.accessibilityEnabledButNotConnected -> JarvisTokens.StatusAmber
+                            else -> JarvisTokens.StatusRed
+                        },
+                        onClick = onOpenAccessibilitySettings
+                    )
+                    StatusPill(
+                        label = "Mic",
+                        color = if (permState.microphone) JarvisTokens.StatusGreen else JarvisTokens.StatusRed,
+                        onClick = onRequestMic
+                    )
+                    StatusPill(
+                        label = "Notif",
+                        color = if (permState.notifications) JarvisTokens.StatusGreen else JarvisTokens.StatusAmber,
+                        onClick = onRequestNotifications
+                    )
+                    StatusPill(
+                        label = "Overlay",
+                        color = if (permState.overlay) JarvisTokens.StatusGreen else JarvisTokens.StatusAmber,
+                        onClick = onOpenOverlaySettings
+                    )
+                    StatusPill(
+                        label = "Battery",
+                        color = if (permState.batteryOptimizationExempt) JarvisTokens.StatusGreen else JarvisTokens.StatusAmber,
+                        onClick = onOpenBatterySettings
+                    )
+                    StatusPill(
+                        label = "Models",
+                        color = when {
+                            permState.modelsReady -> JarvisTokens.StatusGreen
+                            isPreparingModels -> JarvisTokens.StatusAmber
+                            else -> JarvisTokens.StatusRed
+                        },
+                        onClick = onImportModel
+                    )
+                }
             }
         }
 
-        // Zone 2: Centre dominant Push-To-Talk button
+        // Centre Zone: TALK control + Last command + Quick chips
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -197,68 +256,56 @@ fun DashboardScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            val showTranscript = state is SessionState.Listening || state is SessionState.Transcribing
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(56.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (showTranscript && liveTranscript.isNotBlank()) {
+            if (isPreparingModels) {
+                Text(
+                    text = "Preparing models… ${modelProgress.percent}%",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = primaryAmber,
+                    textAlign = TextAlign.Center
+                )
+            } else if (!permState.modelsReady) {
+                Text(
+                    text = modelProgress.errorText ?: "Push or import GGUF & Whisper models to start",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            } else if (lastReply.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth(0.92f)
+                ) {
                     Text(
-                        text = liveTranscript,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                } else if (isPreparingModels) {
-                    Text(
-                        text = "Preparing models… ${modelProgress.percent}%",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = primaryAmber,
-                        textAlign = TextAlign.Center
-                    )
-                } else if (!permState.modelsReady) {
-                    Text(
-                        text = modelProgress.errorText ?: "Push or import GGUF & Whisper models to start",
+                        text = lastReply,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             val borderColor = if (talkEnabled) primaryAmber else Color(0xFF55555C)
             Surface(
                 modifier = Modifier
-                    .size(168.dp)
+                    .size(164.dp)
                     .scale(pttScale)
-                    .then(
-                        if (isIdle && talkEnabled) {
-                            Modifier.shadow(
-                                elevation = 18.dp,
-                                shape = CircleShape,
-                                ambientColor = primaryAmber.copy(alpha = glowAlpha),
-                                spotColor = primaryAmber.copy(alpha = glowAlpha)
-                            )
-                        } else {
-                            Modifier
-                        }
-                    ),
+                    .semantics { contentDescription = "Talk to JARVIS" },
                 shape = CircleShape,
-                color = if (isIdle) {
-                    MaterialTheme.colorScheme.surface
-                } else {
-                    primaryAmber.copy(alpha = 0.18f)
-                },
+                color = if (isIdle) MaterialTheme.colorScheme.surface else primaryAmber.copy(alpha = 0.18f),
                 border = BorderStroke(4.dp, borderColor),
                 interactionSource = pttInteractionSource,
                 enabled = talkEnabled,
                 onClick = {
+                    if (hapticsEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
                     if (!permState.microphone) {
                         onRequestMic()
                     } else {
@@ -267,73 +314,64 @@ fun DashboardScreen(
                 }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    if (isIdle) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = when {
+                                isPreparingModels -> "${modelProgress.percent}%"
+                                !permState.modelsReady -> "NO MODEL"
+                                isIdle -> "TALK"
+                                else -> "STOP"
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = borderColor
+                        )
+                        if (isPreparingModels) {
                             Text(
-                                text = when {
-                                    isPreparingModels -> "${modelProgress.percent}%"
-                                    !permState.modelsReady -> "NO MODEL"
-                                    else -> "TALK"
-                                },
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = borderColor
-                            )
-                            if (isPreparingModels) {
-                                Text(
-                                    text = "Preparing…",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    } else {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .background(primaryAmber, RoundedCornerShape(4.dp))
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = stateLabel(state),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onBackground
+                                text = "Preparing…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             if (!permState.modelsReady && !isPreparingModels) {
-                OutlinedButton(onClick = onImportModel) {
+                OutlinedButton(
+                    onClick = onImportModel,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Import model (.gguf / .bin)")
                 }
             } else {
-                val showReply = state is SessionState.Speaking
-                Box(
+                // Quick-command chips + "What can I say?"
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(56.dp),
-                    contentAlignment = Alignment.Center
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (showReply && lastReply.isNotBlank()) {
-                        Text(
-                            text = lastReply,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                    listOf("Torch on", "Battery?", "What's on screen?", "Open Chrome").forEach { chip ->
+                        AssistChip(
+                            onClick = { onQuickCommand(chip) },
+                            label = { Text(chip, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
+                }
+                TextButton(
+                    onClick = { showCapabilitiesSheet = true },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("What can I say?")
                 }
             }
         }
 
-        // Zone 3: Bottom collapsed Access & Safety row
+        // Bottom Zone: Access, Safety & Settings
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -344,20 +382,21 @@ fun DashboardScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clickable { safetyExpanded = !safetyExpanded }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (safetyExpanded) "▾ Access & Safety" else "▸ Access & Safety",
+                        text = if (safetyExpanded) "▾ Access, Safety & Settings" else "▸ Access, Safety & Settings",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = "Blocked: $blockedCount",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -376,7 +415,7 @@ fun DashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val a11yText = when {
-                            permState.accessibilityConnected -> "Accessibility Service: Connected"
+                            permState.accessibilityConnected -> "Accessibility Service: Connected ✓"
                             permState.accessibilityEnabledButNotConnected ->
                                 "Accessibility: Enabled in Settings, NOT connected (tap to toggle off/on)"
                             else -> "Accessibility Service: Not enabled (tap to enable)"
@@ -384,12 +423,10 @@ fun DashboardScreen(
                         Text(
                             text = a11yText,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (permState.accessibilityConnected) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                primaryAmber
-                            },
-                            modifier = Modifier.clickable { onOpenAccessibilitySettings() }
+                            color = if (permState.accessibilityConnected) MaterialTheme.colorScheme.onSurfaceVariant else primaryAmber,
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clickable { onOpenAccessibilitySettings() }
                         )
 
                         if (!permState.accessibilityConnected) {
@@ -401,24 +438,6 @@ fun DashboardScreen(
                             )
                         }
 
-                        Text(
-                            text = "Microphone: ${if (permState.microphone) "Granted" else "Denied (tap)"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (permState.microphone) MaterialTheme.colorScheme.onSurfaceVariant else primaryAmber,
-                            modifier = Modifier.clickable { onRequestMic() }
-                        )
-                        Text(
-                            text = "Overlay: ${if (permState.overlay) "Granted" else "Tap to allow"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (permState.overlay) MaterialTheme.colorScheme.onSurfaceVariant else primaryAmber,
-                            modifier = Modifier.clickable { onOpenOverlaySettings() }
-                        )
-                        Text(
-                            text = "Battery Exempt: ${if (permState.batteryOptimizationExempt) "Exempt" else "Tap to exempt"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (permState.batteryOptimizationExempt) MaterialTheme.colorScheme.onSurfaceVariant else primaryAmber,
-                            modifier = Modifier.clickable { onOpenBatterySettings() }
-                        )
                         Text(
                             text = "Write Settings: ${if (permState.writeSettings) "Granted" else "Tap"} | DND Policy: ${if (permState.notificationPolicyAccess) "Granted" else "Tap"}",
                             style = MaterialTheme.typography.bodySmall,
@@ -441,18 +460,27 @@ fun DashboardScreen(
                             OutlinedButton(onClick = { showOemGuide = true }) {
                                 Text("OEM Guide", style = MaterialTheme.typography.labelSmall)
                             }
-                            if (isDebuggable) {
-                                OutlinedButton(onClick = onOpenDiagnostics) {
-                                    Text("Diagnostics", style = MaterialTheme.typography.labelSmall)
-                                }
+                            OutlinedButton(onClick = onOpenOnboarding) {
+                                Text("Setup Wizard", style = MaterialTheme.typography.labelSmall)
                             }
                         }
 
+                        if (isDebuggable) {
+                            OutlinedButton(onClick = onOpenDiagnostics) {
+                                Text("Diagnostics (In-Memory)", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        val langLabel = if (hasMultilingualStt) {
+                            "STT Language: $sttLanguage (tap to cycle en/hi/auto)"
+                        } else {
+                            "STT Language: en (push ggml-base-q5_1.bin for Hindi/Hinglish)"
+                        }
                         Text(
-                            text = "STT Language: $sttLanguage (tap to cycle en/hi/auto)",
+                            text = langLabel,
                             style = MaterialTheme.typography.bodySmall,
-                            color = primaryAmber,
-                            modifier = Modifier.clickable {
+                            color = if (hasMultilingualStt) primaryAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable(enabled = hasMultilingualStt) {
                                 val next = when (sttLanguage) {
                                     "en" -> "hi"
                                     "hi" -> "auto"
@@ -463,19 +491,40 @@ fun DashboardScreen(
                         )
 
                         Text(
-                            text = "LLM Tier: $llmTierOverride (tap to cycle auto/3B/1.5B/0.5B)",
+                            text = "LLM Tier: $llmTierOverride (tap to cycle auto/0.5B/1.5B/3B)",
                             style = MaterialTheme.typography.bodySmall,
                             color = primaryAmber,
                             modifier = Modifier.clickable {
                                 val next = when (llmTierOverride) {
-                                    "auto" -> "qwen2.5-3b"
-                                    "qwen2.5-3b" -> "qwen2.5-1.5b"
-                                    "qwen2.5-1.5b" -> "qwen2.5-0.5b"
+                                    "auto" -> "qwen2.5-0.5b"
+                                    "qwen2.5-0.5b" -> "qwen2.5-1.5b"
+                                    "qwen2.5-1.5b" -> "qwen2.5-3b"
                                     else -> "auto"
                                 }
                                 onSelectLlmTier(next)
                             }
                         )
+
+                        Text(
+                            text = "Idle model unload: ${idleUnloadSec}s (tap to cycle) | Theme: $themeMode (tap)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = primaryAmber,
+                            modifier = Modifier.clickable { onCycleIdleUnload() }
+                        )
+                        Text(
+                            text = "Theme: $themeMode (tap to cycle dark/light/system)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = primaryAmber,
+                            modifier = Modifier.clickable { onCycleTheme() }
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Haptic feedback", style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = hapticsEnabled, onCheckedChange = onToggleHaptics)
+                        }
 
                         Text(
                             text = "Model Engine: ${
@@ -510,7 +559,8 @@ fun DashboardScreen(
                                         onAddBlockedPackage(trimmed)
                                         newBlockedPkgInput = ""
                                     }
-                                }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Text("Block")
                             }
@@ -541,7 +591,8 @@ fun DashboardScreen(
                                         onAddWakeName(trimmed)
                                         newWakeInput = ""
                                     }
-                                }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Text("Add")
                             }
@@ -555,6 +606,26 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showCapabilitiesSheet) {
+        ModalBottomSheet(onDismissRequest = { showCapabilitiesSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("What can I say?", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                CapabilityGroup("UI & Navigation", "Go back • Go home • Recents • Screenshot • Lock screen • Scroll down • Tap Submit • Type hello • What's on my screen?")
+                CapabilityGroup("Apps & Settings", "Open Chrome • Open Wi-Fi settings • Open Bluetooth settings")
+                CapabilityGroup("Calls & Messaging", "Call Ravi • Dial 9876543210 • Answer call • End call • Send SMS to Ravi saying I'm on my way • WhatsApp to Ravi saying Hi")
+                CapabilityGroup("Files & Docs (txt, md, csv, pdf)", "Create file notes.txt with ... • Rename notes.txt to plan.txt • Delete file notes.txt • List files")
+                CapabilityGroup("System & Media", "Turn on the torch • Volume 50 • Brightness 80 • DND on • Vibrate mode • Set alarm 7:30 AM • Set timer 5 minutes • Battery? • Time? • Play/Pause/Next")
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
@@ -595,8 +666,8 @@ fun DashboardScreen(
             text = {
                 Text(
                     "To keep wake-word listening reliable in the background:\n\n" +
+                        "• Realme / Oppo (Realme UI / ColorOS): App Info → Battery usage → Allow background activity + Enable Auto-launch + Lock JARVIS in Recents + App Info → ⋮ → Allow restricted settings.\n" +
                         "• Xiaomi (MIUI/HyperOS): App info → Autostart (ON) + Battery saver → No restrictions.\n" +
-                        "• Oppo / Realme (ColorOS): App info → Battery usage → Allow background activity + Auto launch.\n" +
                         "• Vivo / iQOO (FuntouchOS): Settings → Battery → High background power consumption → Allow JARVIS.\n" +
                         "• Samsung (One UI): App info → Battery → Unrestricted.\n" +
                         "• OnePlus (OxygenOS): App info → Battery usage → Allow foreground & background activity."
@@ -619,13 +690,45 @@ fun DashboardScreen(
     }
 }
 
-private fun stateLabel(state: SessionState): String = when (state) {
-    SessionState.Idle -> "Idle"
-    SessionState.Listening -> "Listening"
-    SessionState.Transcribing -> "Transcribing"
-    SessionState.Thinking -> "Thinking"
-    SessionState.Confirming -> "Confirming"
-    SessionState.Acting -> "Acting"
-    SessionState.Speaking -> "Speaking"
-    is SessionState.Error -> "Error"
+@Composable
+private fun StatusPill(
+    label: String,
+    color: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = color.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .heightIn(min = 36.dp)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "$label status" }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(color)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun CapabilityGroup(title: String, examples: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+        Text(examples, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }

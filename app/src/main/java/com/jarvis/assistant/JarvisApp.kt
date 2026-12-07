@@ -13,6 +13,7 @@ import com.jarvis.assistant.accessibility.VoiceConsentGate
 import com.jarvis.assistant.audio.AudioFocusHelper
 import com.jarvis.assistant.audio.AudioRecorder
 import com.jarvis.assistant.data.Prefs
+import com.jarvis.assistant.engine.DeterministicFastPathRouter
 import com.jarvis.assistant.engine.DeviceProfile
 import com.jarvis.assistant.engine.FastPathRouter
 import com.jarvis.assistant.engine.GrammarRegistry
@@ -21,7 +22,6 @@ import com.jarvis.assistant.engine.LlmEngine
 import com.jarvis.assistant.engine.ModelInstaller
 import com.jarvis.assistant.engine.ModelMissingException
 import com.jarvis.assistant.engine.ModelStore
-import com.jarvis.assistant.engine.NoopFastPathRouter
 import com.jarvis.assistant.engine.SherpaPiperTtsEngine
 import com.jarvis.assistant.engine.TtsEngine
 import com.jarvis.assistant.engine.WarmModelManager
@@ -34,6 +34,11 @@ import com.jarvis.assistant.permissions.PermissionStateRepository
 import com.jarvis.assistant.session.SessionOrchestrator
 import com.jarvis.assistant.session.SessionTimeouts
 import com.jarvis.assistant.session.SessionTrigger
+import com.jarvis.assistant.tools.CommsTools
+import com.jarvis.assistant.tools.CommsToolsApi
+import com.jarvis.assistant.tools.FileTools
+import com.jarvis.assistant.tools.FileToolsApi
+import com.jarvis.assistant.tools.SessionFileMemory
 import com.jarvis.assistant.tools.SystemTools
 import com.jarvis.assistant.wake.WakeWordBus
 import kotlinx.coroutines.CoroutineScope
@@ -111,7 +116,7 @@ class AppGraph(
     val modelStore: ModelStore by lazy { ModelStore(context.appContext) }
     val deviceProfile: DeviceProfile by lazy { DeviceProfile(context.appContext) }
     val grammarRegistry: GrammarRegistry by lazy { GrammarRegistry() }
-    val fastPathRouter: FastPathRouter = NoopFastPathRouter
+    val fastPathRouter: FastPathRouter by lazy { DeterministicFastPathRouter() }
     val audioFocusHelper: AudioFocusHelper by lazy { AudioFocusHelper(context.appContext) }
     val recorder: AudioRecorder by lazy { AudioRecorder(context.appContext, audioFocusHelper) }
     val whisper: WhisperEngine by lazy {
@@ -150,6 +155,9 @@ class AppGraph(
     val appResolver: AppResolver by lazy { AppResolver(context.appContext) }
     val riskSource: DynamicPackageRiskSource by lazy { AndroidPackageRiskSource(context.appContext) }
     val systemTools: SystemTools by lazy { SystemTools(context.appContext, gateway) }
+    val commsTools: CommsToolsApi by lazy { CommsTools(context.appContext, gateway) }
+    val fileTools: FileToolsApi by lazy { FileTools(context.appContext) }
+    val sessionFileMemory: SessionFileMemory by lazy { SessionFileMemory() }
     val taskNotifier: TaskNotifier by lazy { TaskNotifier(context.appContext) }
     val consentGate: ConsentGate by lazy {
         VoiceConsentGate(
@@ -169,7 +177,10 @@ class AppGraph(
             ownPackage = context.appContext.packageName,
             timeouts = timeouts,
             systemTools = systemTools,
-            riskSource = riskSource
+            riskSource = riskSource,
+            commsTools = commsTools,
+            fileTools = fileTools,
+            sessionFileMemory = sessionFileMemory
         )
     }
     val orchestrator: SessionOrchestrator by lazy {
@@ -188,7 +199,8 @@ class AppGraph(
             taskNotifier = taskNotifier,
             warmModelManager = warmModelManager,
             fastPathRouter = fastPathRouter,
-            audioFocusHelper = audioFocusHelper
+            audioFocusHelper = audioFocusHelper,
+            deviceProfile = deviceProfile
         )
     }
 }

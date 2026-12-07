@@ -31,7 +31,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jarvis.assistant.JarvisApp
+import com.jarvis.assistant.accessibility.DispatchListener
 import com.jarvis.assistant.engine.ModelInstallProgress
+import com.jarvis.assistant.engine.ModelRole
+import com.jarvis.assistant.engine.ModelVerifyResult
+import com.jarvis.assistant.engine.SttModelTier
+import com.jarvis.assistant.engine.ToolCall
 import com.jarvis.assistant.error.DiagnosticsStore
 import com.jarvis.assistant.session.SessionEffect
 import com.jarvis.assistant.session.SessionState
@@ -39,6 +44,7 @@ import com.jarvis.assistant.session.SessionViewModel
 import com.jarvis.assistant.ui.session.SessionScreen
 import com.jarvis.assistant.wake.WakeWordBus
 import com.jarvis.assistant.wake.WakeWordService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -98,22 +104,52 @@ class MainActivity : ComponentActivity() {
             var blockedCount by remember { mutableStateOf(prefs.secureBlocklist.size) }
             var sttLanguage by remember { mutableStateOf(prefs.sttLanguage) }
             var llmTierOverride by remember { mutableStateOf(prefs.llmModelTier) }
+            var idleUnloadSec by remember { mutableStateOf(prefs.warmIdleTimeoutMs / 1000L) }
+            var hapticsEnabled by remember { mutableStateOf(prefs.hapticsEnabled) }
+            var themeMode by remember { mutableStateOf(prefs.themeMode) }
+            var showOnboarding by rememberSaveable { mutableStateOf(!prefs.onboardingCompleted) }
+            var hasMultilingualStt by remember {
+                mutableStateOf(checkMultilingualStt(graph.modelStore))
+            }
+            var quickReplyText by remember { mutableStateOf("") }
             var wakeAssetMissingFor by remember {
                 mutableStateOf(computeMissingWakeAssets(context, wakeNames))
             }
             var showDiagnostics by rememberSaveable { mutableStateOf(false) }
 
+            val reducedMotion = remember {
+                try {
+                    Settings.Global.getFloat(
+                        context.contentResolver,
+                        Settings.Global.ANIMATOR_DURATION_SCALE,
+                        1f
+                    ) == 0f
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
                         permRepo.refresh()
-                        uiScope.launch { graph.modelStore.refreshReadiness() }
+                        uiScope.launch {
+                            graph.modelStore.refreshReadiness()
+                            hasMultilingualStt = checkMultilingualStt(graph.modelStore)
+                            if (!hasMultilingualStt && prefs.sttLanguage != "en") {
+                                prefs.sttLanguage = "en"
+                                sttLanguage = "en"
+                            }
+                        }
                         wakeServiceEnabled = prefs.wakeServiceEnabled
                         val currentNames = prefs.wakeNames.sorted()
                         wakeNames = currentNames
                         blockedCount = prefs.secureBlocklist.size
                         sttLanguage = prefs.sttLanguage
                         llmTierOverride = prefs.llmModelTier
+                        idleUnloadSec = prefs.warmIdleTimeoutMs / 1000L
+                        hapticsEnabled = prefs.hapticsEnabled
+                        themeMode = prefs.themeMode
                         wakeAssetMissingFor = computeMissingWakeAssets(context, currentNames)
                     }
                 }
@@ -200,6 +236,8 @@ class MainActivity : ComponentActivity() {
             val liveTranscript by viewModel.liveTranscript.collectAsStateWithLifecycle()
             val lastReply by viewModel.lastReply.collectAsStateWithLifecycle()
             val amplitude by viewModel.amplitude.collectAsStateWithLifecycle()
+            val chatBubbles by viewModel.chatBubbles.collectAsStateWithLifecycle()
+            val timeline by viewModel.timeline.collectAsStateWithLifecycle()
             val wakeStatus by WakeWordBus.status.collectAsStateWithLifecycle()
             val permState by permRepo.state.collectAsStateWithLifecycle()
             val installerProgress by graph.installer.progress.collectAsStateWithLifecycle()
@@ -215,7 +253,7 @@ class MainActivity : ComponentActivity() {
                 else -> installerProgress
             }
 
-            JarvisTheme {
+            JarvisTheme(themeMode = themeMode) {
                 if (showDiagnostics && isDebuggable) {
                     DiagnosticsScreen(
                         permState = permState,
@@ -228,11 +266,58 @@ class MainActivity : ComponentActivity() {
                         onClearErrors = { DiagnosticsStore.clear() },
                         onClose = { showDiagnostics = false }
                     )
+                } else if (showOnboarding && state is SessionState.Idle) {
+                    OnboardingScreen(
+                        permState = permState,
+                        onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onRequestNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                micLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        onOpenAccessibilitySettings = {
+                            settingsReturnLauncher.launch(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        },
+                        onOpenAppInfoSettings = {
+                            settingsReturnLauncher.launch(
+                                Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", packageName, null)
+                                )
+                            )
+                        },
+                        onOpenOverlaySettings = {
+                            settingsReturnLauncher.launch(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:$packageName")
+                                )
+                            )
+                        },
+                        onOpenBatterySettings = {
+                            val reqIntent = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:$packageName")
+                            )
+                            try {
+                                settingsReturnLauncher.launch(reqIntent)
+                            } catch (_: Throwable) {
+                                settingsReturnLauncher.launch(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            }
+                        },
+                        onImportModel = { importModelLauncher.launch(arrayOf("*/*")) },
+                        onFinish = {
+                            prefs.onboardingCompleted = true
+                            showOnboarding = false
+                        }
+                    )
                 } else if (state is SessionState.Idle) {
                     DashboardScreen(
                         state = state,
                         liveTranscript = liveTranscript,
-                        lastReply = lastReply,
+                        lastReply = lastReply.ifBlank { quickReplyText },
                         permState = permState,
                         modelProgress = combinedProgress,
                         modelStatus = modelStatus,
@@ -242,7 +327,11 @@ class MainActivity : ComponentActivity() {
                         wakeNames = wakeNames,
                         primaryWakeName = prefs.primaryWakeName,
                         sttLanguage = sttLanguage,
+                        hasMultilingualStt = hasMultilingualStt,
                         llmTierOverride = llmTierOverride,
+                        idleUnloadSec = idleUnloadSec,
+                        hapticsEnabled = hapticsEnabled,
+                        themeMode = themeMode,
                         isDebuggable = isDebuggable,
                         onToggleWake = { enabled ->
                             if (enabled) {
@@ -271,6 +360,21 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onPushToTalk = viewModel::onPushToTalk,
+                        onQuickCommand = { cmd ->
+                            val call = graph.fastPathRouter.route(cmd)
+                            if (call != null) {
+                                uiScope.launch(Dispatchers.Default) {
+                                    val res = graph.dispatcher.dispatchTool(
+                                        call = call,
+                                        listener = object : DispatchListener {
+                                            override fun onConfirming() {}
+                                            override fun onActing(call: ToolCall) {}
+                                        }
+                                    )
+                                    quickReplyText = res.spoken
+                                }
+                            }
+                        },
                         onRequestMic = {
                             if (!permState.microphone) {
                                 micLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -280,6 +384,17 @@ class MainActivity : ComponentActivity() {
                                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                         Uri.fromParts("package", packageName, null)
                                     )
+                                )
+                            }
+                        },
+                        onRequestNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !permState.notifications) {
+                                micLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                settingsReturnLauncher.launch(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                    }
                                 )
                             }
                         },
@@ -352,6 +467,28 @@ class MainActivity : ComponentActivity() {
                             prefs.llmModelTier = tier
                             llmTierOverride = tier
                         },
+                        onCycleIdleUnload = {
+                            val nextSec = when (idleUnloadSec) {
+                                60L -> 90L
+                                90L -> 180L
+                                else -> 60L
+                            }
+                            prefs.warmIdleTimeoutMs = nextSec * 1000L
+                            idleUnloadSec = nextSec
+                        },
+                        onToggleHaptics = { enabled ->
+                            prefs.hapticsEnabled = enabled
+                            hapticsEnabled = enabled
+                        },
+                        onCycleTheme = {
+                            val next = when (themeMode) {
+                                "dark" -> "light"
+                                "light" -> "system"
+                                else -> "dark"
+                            }
+                            prefs.themeMode = next
+                            themeMode = next
+                        },
                         onAddBlockedPackage = { pkg ->
                             val updated = prefs.secureBlocklist.toMutableSet().apply { add(pkg) }
                             prefs.secureBlocklist = updated
@@ -367,6 +504,7 @@ class MainActivity : ComponentActivity() {
                                 wakeAssetMissingFor = computeMissingWakeAssets(context, sorted)
                             }
                         },
+                        onOpenOnboarding = { showOnboarding = true },
                         onOpenDiagnostics = { showDiagnostics = true },
                         wakeAssetMissingFor = wakeAssetMissingFor
                     )
@@ -374,11 +512,20 @@ class MainActivity : ComponentActivity() {
                     SessionScreen(
                         state = state,
                         amplitude = amplitude,
+                        chatBubbles = chatBubbles,
+                        timeline = timeline,
+                        hapticsEnabled = hapticsEnabled,
+                        reducedMotion = reducedMotion,
                         onCancel = viewModel::onCancel
                     )
                 }
             }
         }
+    }
+
+    private fun checkMultilingualStt(store: com.jarvis.assistant.engine.ModelStore): Boolean {
+        return store.verifyFile(SttModelTier.BASE_Q5_1.defaultFileName, ModelRole.STT) is ModelVerifyResult.Valid ||
+            store.verifyFile(SttModelTier.SMALL_Q5_1.defaultFileName, ModelRole.STT) is ModelVerifyResult.Valid
     }
 
     private fun queryUriMetadata(context: Context, uri: Uri): Pair<String, Long> {

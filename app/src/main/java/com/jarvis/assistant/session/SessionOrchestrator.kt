@@ -14,16 +14,15 @@ import com.jarvis.assistant.audio.RecordResult
 import com.jarvis.assistant.data.Prefs
 import com.jarvis.assistant.engine.ArgumentGrounding
 import com.jarvis.assistant.engine.ChatTurn
+import com.jarvis.assistant.engine.DeviceProfile
 import com.jarvis.assistant.engine.FastPathRouter
 import com.jarvis.assistant.engine.LlmEngine
 import com.jarvis.assistant.engine.ModelCorruptException
 import com.jarvis.assistant.engine.ModelMissingException
 import com.jarvis.assistant.engine.ModelOomException
 import com.jarvis.assistant.engine.NoopFastPathRouter
-import com.jarvis.assistant.engine.ParseResult
 import com.jarvis.assistant.engine.ReadRequestGuard
 import com.jarvis.assistant.engine.ToolCall
-import com.jarvis.assistant.engine.ToolCallParser
 import com.jarvis.assistant.engine.TtsEngine
 import com.jarvis.assistant.engine.WarmModelManager
 import com.jarvis.assistant.engine.WhisperEngine
@@ -53,6 +52,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
+data class SessionChatBubble(val isUser: Boolean, val text: String)
+
 class SessionOrchestrator(
     context: Context,
     private val prefs: Prefs,
@@ -74,7 +75,8 @@ class SessionOrchestrator(
         idleTimeoutMsProvider = { prefs.warmIdleTimeoutMs }
     ),
     private val fastPathRouter: FastPathRouter = NoopFastPathRouter,
-    private val audioFocusHelper: AudioFocusHelper? = AudioFocusHelper(context)
+    private val audioFocusHelper: AudioFocusHelper? = AudioFocusHelper(context),
+    private val deviceProfile: DeviceProfile? = null
 ) {
     private val appContext = context.applicationContext
     private val ownPackage = appContext.packageName
@@ -90,6 +92,12 @@ class SessionOrchestrator(
 
     private val _amplitude = MutableStateFlow(0f)
     val amplitude: StateFlow<Float> = _amplitude.asStateFlow()
+
+    private val _chatBubbles = MutableStateFlow<List<SessionChatBubble>>(emptyList())
+    val chatBubbles: StateFlow<List<SessionChatBubble>> = _chatBubbles.asStateFlow()
+
+    private val _timeline = MutableStateFlow<List<TimelineStep>>(emptyList())
+    val timeline: StateFlow<List<TimelineStep>> = _timeline.asStateFlow()
 
     private val _effects = MutableSharedFlow<SessionEffect>(
         replay = 0,
@@ -184,8 +192,23 @@ class SessionOrchestrator(
     }
 
     private suspend fun runSessionLoop() = coroutineScope {
-        // Warm-load Whisper + LLM + TTS in parallel to minimize first-response latency.
-        val preloadJob = async { warmModelManager.ensureAllLoaded() }
+        val mem = deviceProfile?.memorySnapshot()
+        if (mem != null && !DeviceProfile.hasEnoughMemoryToStart(mem.availRamMb, mem.lowMemory)) {
+            ErrorReporter.w("E04_LOW_MEMORY_GUARD")
+            speakErrorText("Memory is too low right now. Please close some apps.")
+            return@coroutineScope
+        }
+
+        val constrained = mem != null && DeviceProfile.isConstrainedRam(mem.totalRamGb)
+        // On >=6GB devices, warm-load all 3 in parallel; on <6GB (4GB Narzo 90x), never run/load Whisper & LLM concurrently.
+        val preloadJob = async {
+            if (constrained) {
+                whisper.load()
+                tts.load()
+            } else {
+                warmModelManager.ensureAllLoaded()
+            }
+        }
 
         if (lastTrigger == SessionTrigger.WakeWord) {
             Earcon.play()
@@ -259,6 +282,7 @@ class SessionOrchestrator(
                 return@coroutineScope
             }
             _liveTranscript.value = transcript
+            _chatBubbles.value = (_chatBubbles.value + SessionChatBubble(true, transcript)).takeLast(12)
 
             if (isSpokenKillCommand(transcript)) {
                 return@coroutineScope
@@ -269,53 +293,47 @@ class SessionOrchestrator(
                 return@coroutineScope
             }
 
-            // Deterministic LLM-free fast-path hook
+            // Deterministic LLM-free fast-path hook (Layer A)
             val fastCall = fastPathRouter.route(transcript)
-            val toolCall: ToolCall
-            val llmMs: Long
-            val llmRawForHistory: String
+            if (fastCall is ToolCall.Speak) {
+                val replyText = filterOutput(fastCall.text)
+                _chatBubbles.value = (_chatBubbles.value + SessionChatBubble(false, replyText)).takeLast(12)
+                speakReply(replyText, sttMs = sttMs, llmMs = 0L)
+                isFollowUp = true
+                continue
+            }
 
-            if (fastCall != null) {
-                toolCall = ArgumentGrounding.ground(fastCall, transcript)
-                llmMs = 0L
-                llmRawForHistory = ""
-            } else {
+            val maxSteps = mem?.let { DeviceProfile.effectiveMaxAgentSteps(it.totalRamGb) } ?: 8
+            val digestCap = mem?.let { DeviceProfile.effectiveDigestTokenCap(it.totalRamGb) } ?: 600
+
+            if (fastCall == null) {
                 setState(SessionState.Thinking)
-                val llmStart = SystemClock.elapsedRealtime()
-                val llmRaw = withTimeoutOrNull(timeouts.thinkMs) {
-                    llm.generate(transcript, history.toList())
-                }
-                llmMs = SystemClock.elapsedRealtime() - llmStart
-                if (llmRaw == null) {
-                    llm.abort()
-                    ErrorReporter.w("E12_LLM_TIMEOUT")
-                    speakErrorText("I'm having trouble.")
-                    return@coroutineScope
-                }
-                llmRawForHistory = llmRaw
-                val parsed = ToolCallParser.parse(llmRaw)
-                toolCall = when (parsed) {
-                    is ParseResult.Success -> ArgumentGrounding.ground(parsed.call, transcript)
-                    is ParseResult.Failure -> {
-                        ErrorReporter.w("E14_PARSE_${parsed.reason}")
-                        speakErrorText("I didn't understand that.")
-                        return@coroutineScope
-                    }
+                if (!llm.isLoaded) {
+                    llm.load()
                 }
             }
 
-            if (toolCall is ToolCall.Speak) {
-                val replyText = filterOutput(toolCall.text)
-                if (llmRawForHistory.isNotEmpty()) {
-                    recordHistoryTurn(transcript, llmRawForHistory)
+            val agentLoop = AgentLoop(
+                llm = llm,
+                gateway = gateway,
+                dispatcher = dispatcher,
+                maxSteps = maxSteps,
+                maxDurationMs = 90_000L,
+                digestTokenCap = digestCap,
+                stepThinkTimeoutMs = timeouts.thinkMs
+            )
+
+            val timelineJob = scope.launch(Dispatchers.Default) {
+                agentLoop.timeline.collect { steps ->
+                    _timeline.value = steps
                 }
-                speakReply(replyText, sttMs = sttMs, llmMs = llmMs)
-                isFollowUp = true
-            } else {
-                val needsMinimize = toolCall is ToolCall.TapText ||
-                    toolCall is ToolCall.TypeText ||
-                    toolCall is ToolCall.Swipe ||
-                    toolCall is ToolCall.Navigate
+            }
+
+            val outcome = try {
+                val needsMinimize = fastCall is ToolCall.TapText ||
+                    fastCall is ToolCall.TypeText ||
+                    fastCall is ToolCall.Swipe ||
+                    fastCall is ToolCall.Navigate
 
                 if (needsMinimize && uiVisibleProvider()) {
                     _effects.tryEmit(SessionEffect.MoveAppToBack)
@@ -329,9 +347,11 @@ class SessionOrchestrator(
                     }
                 }
 
-                val actionLabel = ActionLabels.forCall(toolCall)
-                val dispatchResult = dispatcher.dispatch(
-                    call = toolCall,
+                val actionLabel = fastCall?.let { ActionLabels.forCall(it) }
+                agentLoop.run(
+                    userGoal = transcript,
+                    initialCall = fastCall?.let { ArgumentGrounding.ground(it, transcript) },
+                    history = history.toList(),
                     listener = object : DispatchListener {
                         override fun onConfirming() {
                             setState(SessionState.Confirming)
@@ -339,19 +359,25 @@ class SessionOrchestrator(
 
                         override fun onActing(call: ToolCall) {
                             setState(SessionState.Acting)
-                            if (actionLabel != null) {
-                                taskNotifier.running(actionLabel)
+                            val lbl = ActionLabels.forCall(call) ?: actionLabel
+                            if (lbl != null) {
+                                taskNotifier.running(lbl)
                             }
                         }
                     }
                 )
-                if (llmRawForHistory.isNotEmpty()) {
-                    recordHistoryTurn(transcript, llmRawForHistory)
-                }
-                speakReply(dispatchResult.spoken, sttMs = sttMs, llmMs = llmMs)
-                if (actionLabel != null) {
-                    taskNotifier.done(actionLabel)
-                }
+            } finally {
+                timelineJob.cancel()
+            }
+
+            val replyText = filterOutput(outcome.spoken)
+            _chatBubbles.value = (_chatBubbles.value + SessionChatBubble(false, replyText)).takeLast(12)
+            if (outcome.isConversationalReply) {
+                recordHistoryTurn(transcript, outcome.spoken)
+                speakReply(replyText, sttMs = sttMs, llmMs = outcome.totalLlmMs)
+                isFollowUp = true
+            } else {
+                speakReply(replyText, sttMs = sttMs, llmMs = outcome.totalLlmMs)
                 return@coroutineScope
             }
         }
@@ -415,6 +441,8 @@ class SessionOrchestrator(
             _liveTranscript.value = ""
             _lastReply.value = ""
             _amplitude.value = 0f
+            _chatBubbles.value = emptyList()
+            _timeline.value = emptyList()
             history.clear()
             lastTrigger = null
             sessionJob = null

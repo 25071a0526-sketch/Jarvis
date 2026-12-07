@@ -34,7 +34,7 @@ class BlocklistTest {
 
     private val fakeSystemTools = object : SystemToolsApi {
         override fun setTorch(on: Boolean) = DispatchResult("Torch on.", true)
-        override fun setVolume(level: Int) = DispatchResult("Volume set.", true)
+        override fun setVolume(level: Int, stream: String) = DispatchResult("Volume set.", true)
         override fun setAlarm(hour: Int, minute: Int, label: String) = DispatchResult("Alarm set.", true)
     }
 

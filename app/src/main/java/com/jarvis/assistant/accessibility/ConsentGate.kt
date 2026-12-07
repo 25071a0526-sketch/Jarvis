@@ -86,14 +86,15 @@ class VoiceConsentGate(
         val overlayDecision = CompletableDeferred<Boolean>()
         val overlayShown = gateway.showConsentOverlay(
             appLabel = appLabel,
+            timeoutMs = timeouts.confirmMs,
             onAllow = { overlayDecision.complete(true) },
             onDecline = { overlayDecision.complete(false) }
         )
 
         val prompt = if (overlayShown) {
-            "Allow me to open $appLabel?"
+            "Confirm: $appLabel?"
         } else {
-            "Say allow to continue."
+            "Say allow to $appLabel."
         }
 
         try {

@@ -249,6 +249,20 @@ abstract class VerifyNoForbiddenApisTask : DefaultTask() {
             println("no models present (0 MB)")
         }
 
+        // Verify Dispatcher enforces ActionPolicy, SecurePolicy, and ScreenGuard
+        val dispatcherFile = File(appDir, "src/main/java/com/jarvis/assistant/accessibility/Dispatcher.kt")
+        if (!dispatcherFile.exists()) {
+            violations.add("${dispatcherFile.path}:1:missing_dispatcher")
+        } else {
+            val dispText = dispatcherFile.readText()
+            if (!dispText.contains("ActionPolicy.classify(") ||
+                !dispText.contains("SecurePolicy.isBlocked(") ||
+                !dispText.contains("inspectScreenGuard()")
+            ) {
+                violations.add("${dispatcherFile.path}:1:safety_policy_bypass_detected")
+            }
+        }
+
         if (violations.isNotEmpty()) {
             throw GradleException("Forbidden APIs/policy violations:\n" + violations.joinToString("\n"))
         }
@@ -330,4 +344,6 @@ dependencies {
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation("com.google.guava:listenablefuture:1.0")
 }

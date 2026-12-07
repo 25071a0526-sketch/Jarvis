@@ -107,7 +107,7 @@ class LlamaCppEngine(
             activeTier = actualTier
 
             val nThreads = deviceProfile.bigCoreCount()
-            val nCtx = prefs.llmNCtx
+            val nCtx = DeviceProfile.effectiveNCtx(mem.totalRamGb, prefs.llmNCtx)
             val ptr = try {
                 native.nativeLoad(modelFile.absolutePath, nCtx, N_BATCH, nThreads)
             } catch (oom: OutOfMemoryError) {

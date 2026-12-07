@@ -76,9 +76,40 @@ object ActionPolicy {
             is ToolCall.SetTorch -> ActionTier.SAFE
             is ToolCall.SetVolume -> ActionTier.SAFE
             is ToolCall.SetAlarm -> ActionTier.SAFE
+            is ToolCall.CancelAlarm -> ActionTier.SAFE
+            is ToolCall.SetTimer -> ActionTier.SAFE
+            is ToolCall.SetBrightness -> ActionTier.SAFE
+            is ToolCall.SetRinger -> ActionTier.SAFE
+            is ToolCall.CalendarInsert -> ActionTier.SAFE
+            is ToolCall.MediaControl -> ActionTier.SAFE
+            is ToolCall.DeviceInfo -> ActionTier.SAFE
+            is ToolCall.OpenUrl -> ActionTier.SAFE
+            is ToolCall.OpenSettings -> ActionTier.SAFE
+            is ToolCall.DialNumber -> ActionTier.SAFE
+            is ToolCall.AnswerCall -> ActionTier.SAFE
+            is ToolCall.EndCall -> ActionTier.SAFE
+            is ToolCall.ReadScreen -> ActionTier.SAFE
+            is ToolCall.ClearText -> ActionTier.SAFE
+            is ToolCall.PressEnter -> ActionTier.SAFE
+            is ToolCall.TapXy -> ActionTier.SAFE
             is ToolCall.Speak -> ActionTier.SAFE
+            is ToolCall.Done -> ActionTier.SAFE
             is ToolCall.TapText -> classifyText(call.text)
+            is ToolCall.TapDesc -> classifyText(call.desc)
+            is ToolCall.TapId -> classifyText(call.viewId)
+            is ToolCall.TapIndex -> ActionTier.SAFE
+            is ToolCall.LongPress -> classifyText(call.text)
+            is ToolCall.ScrollUntilVisible -> classifyText(call.text)
             is ToolCall.TypeText -> classifyText(call.text)
+            is ToolCall.CallContact -> ActionTier.CONFIRM
+            is ToolCall.SendSms -> ActionTier.CONFIRM
+            is ToolCall.WhatsAppMessage -> ActionTier.CONFIRM
+            is ToolCall.WhatsAppCall -> ActionTier.CONFIRM
+            is ToolCall.ToggleConnectivity -> ActionTier.CONFIRM
+            is ToolCall.FileOp -> when (call.op.lowercase(Locale.US)) {
+                "delete", "overwrite", "move" -> ActionTier.CONFIRM
+                else -> ActionTier.SAFE
+            }
         }
     }
 

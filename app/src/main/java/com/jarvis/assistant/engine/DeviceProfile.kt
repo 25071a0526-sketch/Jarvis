@@ -149,15 +149,33 @@ class DeviceProfile(private val context: Context? = null) {
             return bigCount.coerceIn(2, 8)
         }
 
+        fun isConstrainedRam(totalRamGb: Double): Boolean = totalRamGb < 6.0
+
+        fun effectiveNCtx(totalRamGb: Double, configuredNCtx: Int): Int =
+            if (isConstrainedRam(totalRamGb)) configuredNCtx.coerceAtMost(2048) else configuredNCtx
+
+        fun effectiveDigestTokenCap(totalRamGb: Double): Int =
+            if (isConstrainedRam(totalRamGb)) 600 else 1200
+
+        fun effectiveMaxAgentSteps(totalRamGb: Double): Int =
+            if (isConstrainedRam(totalRamGb)) 8 else 12
+
+        fun allowConcurrentInference(totalRamGb: Double): Boolean =
+            !isConstrainedRam(totalRamGb)
+
+        fun hasEnoughMemoryToStart(availRamMb: Long, lowMemory: Boolean): Boolean =
+            !lowMemory && availRamMb >= 400L
+
         fun selectLlmTier(
             totalRamGb: Double,
             availRamMb: Long,
             lowMemory: Boolean = false,
             userOverrideId: String? = null
         ): TierSelection {
+            // Devices under 6 GB (e.g., 4 GB Realme Narzo 90x) default to Qwen2.5-0.5B; 1.5B is opt-in only.
             val autoPreferred = when {
                 totalRamGb >= 8.0 -> LlmTier.QWEN_3B
-                totalRamGb >= 4.0 -> LlmTier.QWEN_1_5B
+                totalRamGb >= 6.0 -> LlmTier.QWEN_1_5B
                 else -> LlmTier.QWEN_0_5B
             }
             val requested = LlmTier.fromId(userOverrideId) ?: autoPreferred

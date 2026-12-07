@@ -2,6 +2,7 @@ package com.jarvis.assistant.fakes
 
 import android.content.Intent
 import com.jarvis.assistant.accessibility.AccessibilityGateway
+import com.jarvis.assistant.accessibility.ScreenDigest
 import com.jarvis.assistant.accessibility.ScreenGuardResult
 import com.jarvis.assistant.engine.NavTarget
 import com.jarvis.assistant.engine.SwipeDirection
@@ -12,6 +13,8 @@ class FakeAccessibilityGateway(
     var locked: Boolean = false,
     var protectedRoot: Boolean = false,
     var screenGuardResult: ScreenGuardResult = ScreenGuardResult.Safe,
+    var digestOverride: ScreenDigest? = null,
+    var digestProvider: (() -> ScreenDigest)? = null,
     var clickResult: Boolean = true,
     var setTextResult: Boolean = true,
     var swipeResult: Boolean = true,
@@ -51,6 +54,11 @@ class FakeAccessibilityGateway(
         return screenGuardResult
     }
 
+    override suspend fun observeScreenDigest(tokenCap: Int): ScreenDigest {
+        calls.add("observeScreenDigest")
+        return digestProvider?.invoke() ?: digestOverride ?: ScreenDigest(foreground, emptyList(), "fake:$foreground")
+    }
+
     override suspend fun clickNodeWithText(text: String): Boolean {
         calls.add("clickNodeWithText")
         nodeAccessCount++
@@ -86,6 +94,7 @@ class FakeAccessibilityGateway(
 
     override fun showConsentOverlay(
         appLabel: String,
+        timeoutMs: Long,
         onAllow: () -> Unit,
         onDecline: () -> Unit
     ): Boolean {

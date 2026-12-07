@@ -19,6 +19,10 @@
 -keep class kotlin.Lazy { *; }
 -keep class com.jarvis.assistant.** { *; }
 -keep class androidx.test.** { *; }
+-keep class androidx.compose.** { *; }
+-keep class androidx.lifecycle.** { *; }
+-keep class androidx.activity.ComponentActivity { *; }
+-keep class com.google.common.util.concurrent.** { *; }
 -keep class org.junit.** { *; }
 -keep class kotlin.** { *; }
 -keep class kotlinx.coroutines.** { *; }

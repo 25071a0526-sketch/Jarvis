@@ -1,173 +1,209 @@
 package com.jarvis.assistant.ui.session
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.jarvis.assistant.session.SessionChatBubble
 import com.jarvis.assistant.session.SessionState
-import com.jarvis.assistant.ui.orb.VoiceAssistantOrb
-import kotlinx.coroutines.launch
-import kotlin.math.min
+import com.jarvis.assistant.session.TimelineStatus
+import com.jarvis.assistant.session.TimelineStep
+import com.jarvis.assistant.ui.JarvisTokens
+import com.jarvis.assistant.ui.orb.BarWaveVisualizer
 
 @Composable
 fun SessionScreen(
     state: SessionState,
     amplitude: Float,
+    chatBubbles: List<SessionChatBubble> = emptyList(),
+    timeline: List<TimelineStep> = emptyList(),
+    hapticsEnabled: Boolean = true,
+    reducedMotion: Boolean = false,
     onCancel: () -> Unit,
     isDarkMode: Boolean = isSystemInDarkTheme(),
     modifier: Modifier = Modifier
 ) {
     BackHandler { onCancel() }
+    val haptic = LocalHapticFeedback.current
 
-    val morphTarget = if (state is SessionState.Error) 0f else 1f
-    val morphProgress by animateFloatAsState(
-        targetValue = morphTarget,
-        animationSpec = tween(durationMillis = 300),
-        label = "orb_morph"
-    )
-
-    val rotationSpeed = when (state) {
-        SessionState.Transcribing -> 0.1f
-        SessionState.Thinking -> 0.4f
-        SessionState.Acting -> 1.1f
-        SessionState.Listening -> 0.2f
-        SessionState.Speaking -> 0.25f
-        SessionState.Confirming -> 0.2f
-        is SessionState.Error,
-        SessionState.Idle -> 0.0f
-    }
-
-    val pulseHz = if (state is SessionState.Confirming) 1.0f else 0f
-
-    val actingPulse = remember { Animatable(0f) }
-    LaunchedEffect(state) {
-        if (state is SessionState.Acting) {
-            actingPulse.snapTo(0.6f)
-            actingPulse.animateTo(0f, animationSpec = tween(durationMillis = 250))
-        } else {
-            actingPulse.snapTo(0f)
-        }
-    }
-
-    val errorRingAlpha = remember { Animatable(0f) }
-    LaunchedEffect(state) {
-        if (state is SessionState.Error) {
-            errorRingAlpha.snapTo(0.9f)
-            errorRingAlpha.animateTo(0f, animationSpec = tween(durationMillis = 500))
-        } else {
-            errorRingAlpha.snapTo(0f)
-        }
-    }
-
-    val effectiveAmplitude = when (state) {
-        SessionState.Listening,
-        SessionState.Speaking,
-        is SessionState.Error -> amplitude
-        SessionState.Acting -> actingPulse.value
-        SessionState.Transcribing,
-        SessionState.Thinking,
-        SessionState.Confirming,
-        SessionState.Idle -> 0f
-    }
-
-    var touchPoint by remember { mutableStateOf<Offset?>(null) }
-    val scatterAnim = remember { Animatable(0f) }
-    val coroutineScope = rememberCoroutineScope()
-
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        when (event.type) {
-                            PointerEventType.Press,
-                            PointerEventType.Move -> {
-                                val first = event.changes.firstOrNull()
-                                if (first != null && first.pressed) {
-                                    touchPoint = first.position
-                                    coroutineScope.launch {
-                                        scatterAnim.animateTo(1f, spring())
-                                    }
-                                }
-                            }
-                            PointerEventType.Release -> {
-                                touchPoint = null
-                                coroutineScope.launch {
-                                    scatterAnim.animateTo(0f, tween(durationMillis = 600))
-                                }
-                            }
-                        }
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // State pill
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Text(
+                text = when (state) {
+                    SessionState.Idle -> "Idle"
+                    SessionState.Listening -> "Listening…"
+                    SessionState.Transcribing -> "Transcribing…"
+                    SessionState.Thinking -> "Thinking…"
+                    SessionState.Confirming -> "Waiting for confirmation…"
+                    SessionState.Acting -> "Acting…"
+                    SessionState.Speaking -> "Speaking…"
+                    is SessionState.Error -> state.message
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (state is SessionState.Error) JarvisTokens.StatusRed else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Chat-style bubbles (in-RAM only)
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(chatBubbles) { bubble ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (bubble.isUser) Arrangement.End else Arrangement.Start
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (bubble.isUser) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.widthIn(max = 280.dp)
+                    ) {
+                        Text(
+                            text = bubble.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (bubble.isUser) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
                     }
                 }
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        if (errorRingAlpha.value > 0f) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val radius = 0.30f * min(size.width, size.height)
-                drawCircle(
-                    color = Color(0xFFE5484D).copy(alpha = errorRingAlpha.value),
-                    radius = radius,
-                    style = Stroke(width = 3.dp.toPx())
-                )
             }
         }
 
-        VoiceAssistantOrb(
-            amplitude = effectiveAmplitude,
-            morphProgress = morphProgress,
-            scatterAmount = scatterAnim.value,
-            touchPoint = touchPoint,
-            isDarkMode = isDarkMode,
-            rotationSpeed = rotationSpeed,
-            pulseHz = pulseHz,
-            modifier = Modifier.fillMaxSize()
-        )
+        // Live action timeline
+        if (timeline.isNotEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (step in timeline.takeLast(4)) {
+                        val icon = when (step.status) {
+                            TimelineStatus.DONE -> "✓"
+                            TimelineStatus.ACTIVE -> "…"
+                            TimelineStatus.FAILED -> "✕"
+                        }
+                        val color = when (step.status) {
+                            TimelineStatus.DONE -> JarvisTokens.StatusGreen
+                            TimelineStatus.ACTIVE -> MaterialTheme.colorScheme.primary
+                            TimelineStatus.FAILED -> JarvisTokens.StatusRed
+                        }
+                        Text(
+                            text = "$icon ${step.label}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = color
+                        )
+                    }
+                }
+            }
+        }
 
-        Button(
-            onClick = onCancel,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onSurface
-            ),
+        // Symmetric Bar-Wave Visualizer
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(bottom = 28.dp)
+                .fillMaxWidth()
+                .height(140.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Text("Stop")
+            BarWaveVisualizer(
+                state = state,
+                amplitude = amplitude,
+                isDarkMode = isDarkMode,
+                reducedMotion = reducedMotion,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Prominent Stop button (>=48dp target)
+        Button(
+            onClick = {
+                if (hapticsEnabled) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+                onCancel()
+            },
+            colors = ButtonDefaults.buttonColors(
+                containerColor = JarvisTokens.StatusRed,
+                contentColor = Color.White
+            ),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .heightIn(min = 52.dp)
+                .widthIn(min = 160.dp)
+                .semantics { contentDescription = "Stop JARVIS" }
+        ) {
+            Text(
+                text = "Stop JARVIS",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }
