@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">JARVIS</string>
+    <string name="wake_channel_name">Wake Word Listening</string>
+    <string name="task_channel_name">Task Status</string>
+    <string name="accessibility_service_description">Allows JARVIS to tap buttons, type into focused fields, swipe, and open apps when you ask.</string>
+    <string name="consent_prompt_format">Allow me to open %1$s?</string>
+    <string name="consent_allow">Allow</string>
+    <string name="consent_decline">Decline</string>
+</resources>

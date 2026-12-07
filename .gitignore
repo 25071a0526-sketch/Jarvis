@@ -1,0 +1,24 @@
+# Gradle / Android build outputs
+.gradle/
+build/
+*/build/
+.cxx/
+*/.cxx/
+captures/
+.externalNativeBuild/
+
+# Local / IDE / OS
+local.properties
+.idea/
+*.iml
+.DS_Store
+*/.DS_Store
+
+# Signing secrets
+app/keystore.properties
+keystore.properties
+*.jks
+*.keystore
+
+# External large ML models (exceeds GitHub 100 MB limit; push via adb or import via SAF)
+models-external/
