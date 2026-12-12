@@ -1,12 +1,15 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(jarvis_whisper LANGUAGES C CXX)
 
+set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Release-style optimization even in debug, hidden visibility, baseline armv8-a (no SIGILL)
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -fvisibility=hidden -march=armv8-a")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -fvisibility=hidden -march=armv8-a")
+# Release-style optimization even in debug, hidden visibility, armv8.2-a+fp16+dotprod
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O3 -DNDEBUG -fvisibility=hidden -march=armv8.2-a+fp16+dotprod")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -DNDEBUG -fvisibility=hidden -march=armv8.2-a+fp16+dotprod")
+set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG} -O3 -DNDEBUG")
+set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -O3 -DNDEBUG")
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(GGML_STATIC ON CACHE BOOL "" FORCE)
@@ -34,7 +37,7 @@ target_include_directories(jarvis_whisper PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/whisper.cpp/ggml/include"
 )
 
-target_compile_options(jarvis_whisper PRIVATE -O3 -fvisibility=hidden -march=armv8-a)
+target_compile_options(jarvis_whisper PRIVATE -O3 -DNDEBUG -fvisibility=hidden -march=armv8.2-a+fp16+dotprod)
 target_link_options(jarvis_whisper PRIVATE -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
 
 target_link_libraries(jarvis_whisper PRIVATE whisper log android)

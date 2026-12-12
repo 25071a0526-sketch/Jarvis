@@ -1,6 +1,7 @@
 package com.jarvis.assistant
 
 import android.app.Application
+import android.util.Log
 import com.jarvis.assistant.accessibility.AccessibilityGateway
 import com.jarvis.assistant.accessibility.AndroidAccessibilityGateway
 import com.jarvis.assistant.accessibility.AndroidPackageRiskSource
@@ -28,6 +29,7 @@ import com.jarvis.assistant.engine.WarmModelManager
 import com.jarvis.assistant.engine.WhisperCppEngine
 import com.jarvis.assistant.engine.WhisperEngine
 import com.jarvis.assistant.error.CrashHandler
+import com.jarvis.assistant.error.DiagnosticsStore
 import com.jarvis.assistant.error.ErrorReporter
 import com.jarvis.assistant.notify.TaskNotifier
 import com.jarvis.assistant.permissions.PermissionStateRepository
@@ -41,6 +43,8 @@ import com.jarvis.assistant.tools.FileToolsApi
 import com.jarvis.assistant.tools.SessionFileMemory
 import com.jarvis.assistant.tools.SystemTools
 import com.jarvis.assistant.wake.WakeWordBus
+import com.jarvis.llama.LlamaNative
+import com.jarvis.whisper.WhisperNative
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -70,6 +74,13 @@ class JarvisApp : Application() {
         }
 
         graph.appScope.launch(Dispatchers.IO) {
+            try {
+                val buildInfo = "${LlamaNative().nativeBuildInfo()} | ${WhisperNative().nativeBuildInfo()}"
+                DiagnosticsStore.setNativeBuildInfo(buildInfo)
+                Log.i("JARVIS", "native=$buildInfo")
+            } catch (t: Throwable) {
+                ErrorReporter.e("E00_NATIVE_LOAD", t)
+            }
             try {
                 graph.installer.ensureInstalled()
             } catch (e: ModelMissingException) {
@@ -132,7 +143,8 @@ class AppGraph(
             llm = llm,
             tts = tts,
             scope = appScope,
-            idleTimeoutMsProvider = { prefs.warmIdleTimeoutMs }
+            idleTimeoutMsProvider = { prefs.warmIdleTimeoutMs },
+            keepSttAndTtsWarmProvider = { prefs.wakeServiceEnabled }
         )
     }
 

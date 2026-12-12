@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import com.jarvis.assistant.JarvisApp
 import com.jarvis.assistant.R
 import com.jarvis.assistant.data.Prefs
+import com.jarvis.assistant.engine.DeviceProfile
 import com.jarvis.assistant.error.ErrorReporter
 import com.jarvis.assistant.session.SessionState
 import com.rementia.openwakeword.lib.ParallelWakeWordEngine
@@ -60,6 +61,13 @@ class WakeWordService : Service() {
             return START_STICKY
         }
 
+        if (intent?.action == ACTION_USER_STOP_SERVICE) {
+            (application as JarvisApp).graph.prefs.wakeWasRunning = false
+            WakeWordBus.setStatus(WakeStatus.Stopped)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -98,10 +106,11 @@ class WakeWordService : Service() {
         }
 
         isRunning = true
+        prefs.wakeWasRunning = true
 
         val discovered = discoverAndCopyModels(prefs)
         if (discovered.isEmpty()) {
-            WakeWordBus.setStatus(WakeStatus.Error)
+            WakeWordBus.setStatus(WakeStatus.Error, "Wake-word ONNX assets missing")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -110,7 +119,39 @@ class WakeWordService : Service() {
         startWakeEngine()
         observeOrchestratorIdle()
 
+        // Pre-warm Whisper + TTS (never LLM) when wake service is active and RAM permits.
+        val graph = (application as JarvisApp).graph
+        serviceScope.launch(Dispatchers.IO) {
+            try {
+                val mem = graph.deviceProfile.memorySnapshot()
+                if (DeviceProfile.hasEnoughMemoryToStart(mem.availRamMb, mem.lowMemory)) {
+                    graph.warmModelManager.ensureSttAndTtsLoaded()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val app = application as JarvisApp
+        val prefs = app.graph.prefs
+        if (prefs.wakeServiceEnabled &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                ensureNotificationChannel()
+                startForeground(
+                    NOTIF_ID,
+                    buildNotification(prefs.primaryWakeName),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } catch (_: Throwable) {
+            }
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -118,7 +159,12 @@ class WakeWordService : Service() {
         stateObserverJob = null
         stopAndReleaseEngine()
         serviceScope.cancel()
-        WakeWordBus.setStatus(WakeStatus.Stopped)
+        val prefs = (application as JarvisApp).graph.prefs
+        if (prefs.wakeServiceEnabled && prefs.wakeWasRunning) {
+            WakeWordBus.setStatus(WakeStatus.KilledBySystem)
+        } else {
+            WakeWordBus.setStatus(WakeStatus.Stopped)
+        }
         isRunning = false
         super.onDestroy()
     }
@@ -325,6 +371,7 @@ class WakeWordService : Service() {
 
     companion object {
         const val ACTION_STOP_JARVIS = "com.jarvis.assistant.ACTION_STOP_JARVIS"
+        const val ACTION_USER_STOP_SERVICE = "com.jarvis.assistant.ACTION_USER_STOP_SERVICE"
         private const val CHANNEL_ID = "jarvis_wake"
         private const val NOTIF_ID = 1001
         private const val WAKEWORDS_ASSET_DIR = "wakewords"
@@ -342,6 +389,7 @@ class WakeWordService : Service() {
         }
 
         fun stop(context: Context) {
+            Prefs(context.applicationContext).wakeWasRunning = false
             val intent = Intent(context.applicationContext, WakeWordService::class.java)
             context.applicationContext.stopService(intent)
         }

@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.jarvis.assistant.engine.MemorySnapshot
 import com.jarvis.assistant.engine.ModelStatus
+import com.jarvis.assistant.error.DiagnosticsStore
 import com.jarvis.assistant.error.ErrorEntry
 import com.jarvis.assistant.error.TurnLatency
 import com.jarvis.assistant.permissions.PermissionState
@@ -89,6 +90,7 @@ fun DiagnosticsScreen(
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text("Big Cores: $bigCores", style = MaterialTheme.typography.bodySmall)
+                    Text("Native: ${DiagnosticsStore.nativeBuildInfo.value}", style = MaterialTheme.typography.bodySmall)
                     Text("Wake Engine: ${wakeStatus.name}", style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -96,7 +98,15 @@ fun DiagnosticsScreen(
             item {
                 DiagCard(title = "Last Turn Latency") {
                     Text(
-                        "STT: ${latency.sttMs} ms | LLM: ${latency.llmMs} ms | TTS: ${latency.ttsMs} ms",
+                        "Wake->Listen: ${latency.wakeToListeningMs} ms | Record: ${latency.recordMs} ms",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "STT: ${latency.sttMs} ms | LLM Load: ${latency.llmLoadMs} ms | LLM Gen: ${latency.llmMs} ms",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "Dispatch: ${latency.dispatchMs} ms | TTS 1st Audio: ${latency.ttsFirstAudioMs} ms | TTS Total: ${latency.ttsMs} ms",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }

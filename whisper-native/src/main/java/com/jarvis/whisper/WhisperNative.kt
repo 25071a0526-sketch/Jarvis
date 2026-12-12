@@ -7,6 +7,8 @@ class WhisperNative {
         }
     }
 
+    external fun nativeBuildInfo(): String
+
     external fun nativeLoad(modelPath: String): Long
 
     external fun nativeTranscribe(

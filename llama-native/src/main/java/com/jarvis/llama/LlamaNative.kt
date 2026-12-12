@@ -11,6 +11,8 @@ class LlamaNative {
         }
     }
 
+    external fun nativeBuildInfo(): String
+
     external fun nativeLoad(modelPath: String, nCtx: Int, nBatch: Int, nThreads: Int): Long
 
     external fun nativeCountTokens(handle: Long, text: String): Int

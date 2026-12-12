@@ -26,6 +26,26 @@ bool abort_callback(void * user_data) {
 
 extern "C" {
 
+JNIEXPORT jstring JNICALL
+Java_com_jarvis_whisper_WhisperNative_nativeBuildInfo(
+        JNIEnv * env,
+        jobject /* thiz */) {
+#ifdef NDEBUG
+    const char * ndebug = "NDEBUG";
+#else
+    const char * ndebug = "DEBUG_ASSERT";
+#endif
+#if defined(__ARM_FEATURE_DOTPROD) && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+    const char * isa = "armv8.2a+fp16+dotprod";
+#elif defined(__ARM_NEON)
+    const char * isa = "neon";
+#else
+    const char * isa = "generic";
+#endif
+    std::string info = std::string("whisper:") + ndebug + ":" + isa;
+    return env->NewStringUTF(info.c_str());
+}
+
 JNIEXPORT jlong JNICALL
 Java_com_jarvis_whisper_WhisperNative_nativeLoad(
         JNIEnv * env,

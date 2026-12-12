@@ -122,6 +122,9 @@ class SessionOrchestrator(
     @Volatile
     private var launchedWakeUi: Boolean = false
 
+    @Volatile
+    private var sessionStartElapsedMs: Long = 0L
+
     fun isSessionActive(): Boolean = isActiveSession
 
     fun startSession(trigger: SessionTrigger) {
@@ -129,6 +132,7 @@ class SessionOrchestrator(
             if (isActiveSession) {
                 return
             }
+            sessionStartElapsedMs = SystemClock.elapsedRealtime()
             isActiveSession = true
             lastTrigger = trigger
             warmModelManager.onSessionStarted()
@@ -200,13 +204,13 @@ class SessionOrchestrator(
         }
 
         val constrained = mem != null && DeviceProfile.isConstrainedRam(mem.totalRamGb)
-        // On >=6GB devices, warm-load all 3 in parallel; on <6GB (4GB Narzo 90x), never run/load Whisper & LLM concurrently.
+        // Keep Whisper + TTS warm without loading LLM upfront; LLM is loaded lazily only when Layer A misses.
         val preloadJob = async {
             if (constrained) {
                 whisper.load()
                 tts.load()
             } else {
-                warmModelManager.ensureAllLoaded()
+                warmModelManager.ensureSttAndTtsLoaded()
             }
         }
 
@@ -240,14 +244,21 @@ class SessionOrchestrator(
                 tts.isSpeaking.first { !it }
             }
             delay(PRE_RECORD_DELAY_MS)
+            val wakeToListeningMs = if (!isFollowUp) {
+                (SystemClock.elapsedRealtime() - sessionStartElapsedMs).coerceAtLeast(0L)
+            } else {
+                0L
+            }
 
             val noSpeechTimeout = if (isFollowUp) timeouts.followUpMs else timeouts.noSpeechMs
+            val recordStartMs = SystemClock.elapsedRealtime()
             val recordResult = recorder.recordUtterance(
                 noSpeechTimeoutMs = noSpeechTimeout,
                 trailingSilenceMs = timeouts.trailingSilenceMs,
                 maxMs = timeouts.maxUtteranceMs,
                 onAmplitude = { amp -> _amplitude.value = amp }
             )
+            val recordMs = SystemClock.elapsedRealtime() - recordStartMs
 
             val pcm = when (recordResult) {
                 is RecordResult.Speech -> recordResult.pcm
@@ -298,7 +309,13 @@ class SessionOrchestrator(
             if (fastCall is ToolCall.Speak) {
                 val replyText = filterOutput(fastCall.text)
                 _chatBubbles.value = (_chatBubbles.value + SessionChatBubble(false, replyText)).takeLast(12)
-                speakReply(replyText, sttMs = sttMs, llmMs = 0L)
+                speakReply(
+                    text = replyText,
+                    sttMs = sttMs,
+                    llmMs = 0L,
+                    wakeToListeningMs = wakeToListeningMs,
+                    recordMs = recordMs
+                )
                 isFollowUp = true
                 continue
             }
@@ -306,10 +323,13 @@ class SessionOrchestrator(
             val maxSteps = mem?.let { DeviceProfile.effectiveMaxAgentSteps(it.totalRamGb) } ?: 8
             val digestCap = mem?.let { DeviceProfile.effectiveDigestTokenCap(it.totalRamGb) } ?: 600
 
+            var llmLoadMs = 0L
             if (fastCall == null) {
                 setState(SessionState.Thinking)
                 if (!llm.isLoaded) {
+                    val loadStart = SystemClock.elapsedRealtime()
                     llm.load()
+                    llmLoadMs = SystemClock.elapsedRealtime() - loadStart
                 }
             }
 
@@ -348,7 +368,8 @@ class SessionOrchestrator(
                 }
 
                 val actionLabel = fastCall?.let { ActionLabels.forCall(it) }
-                agentLoop.run(
+                val dispatchStartMs = SystemClock.elapsedRealtime()
+                val resOutcome = agentLoop.run(
                     userGoal = transcript,
                     initialCall = fastCall?.let { ArgumentGrounding.ground(it, transcript) },
                     history = history.toList(),
@@ -366,24 +387,51 @@ class SessionOrchestrator(
                         }
                     }
                 )
+                val dispatchTotalMs = (SystemClock.elapsedRealtime() - dispatchStartMs - resOutcome.totalLlmMs).coerceAtLeast(0L)
+                resOutcome to dispatchTotalMs
             } finally {
                 timelineJob.cancel()
             }
 
-            val replyText = filterOutput(outcome.spoken)
+            val (agentOutcome, dispatchMs) = outcome
+            val replyText = filterOutput(agentOutcome.spoken)
             _chatBubbles.value = (_chatBubbles.value + SessionChatBubble(false, replyText)).takeLast(12)
-            if (outcome.isConversationalReply) {
-                recordHistoryTurn(transcript, outcome.spoken)
-                speakReply(replyText, sttMs = sttMs, llmMs = outcome.totalLlmMs)
+            if (agentOutcome.isConversationalReply) {
+                recordHistoryTurn(transcript, agentOutcome.spoken)
+                speakReply(
+                    text = replyText,
+                    sttMs = sttMs,
+                    llmMs = agentOutcome.totalLlmMs,
+                    wakeToListeningMs = wakeToListeningMs,
+                    recordMs = recordMs,
+                    llmLoadMs = llmLoadMs,
+                    dispatchMs = dispatchMs
+                )
                 isFollowUp = true
             } else {
-                speakReply(replyText, sttMs = sttMs, llmMs = outcome.totalLlmMs)
+                speakReply(
+                    text = replyText,
+                    sttMs = sttMs,
+                    llmMs = agentOutcome.totalLlmMs,
+                    wakeToListeningMs = wakeToListeningMs,
+                    recordMs = recordMs,
+                    llmLoadMs = llmLoadMs,
+                    dispatchMs = dispatchMs
+                )
                 return@coroutineScope
             }
         }
     }
 
-    private suspend fun speakReply(text: String, sttMs: Long = 0L, llmMs: Long = 0L) {
+    private suspend fun speakReply(
+        text: String,
+        sttMs: Long = 0L,
+        llmMs: Long = 0L,
+        wakeToListeningMs: Long = 0L,
+        recordMs: Long = 0L,
+        llmLoadMs: Long = 0L,
+        dispatchMs: Long = 0L
+    ) {
         setState(SessionState.Speaking)
         _lastReply.value = text
         tts.load()
@@ -398,7 +446,16 @@ class SessionOrchestrator(
         } finally {
             ampJob.cancel()
             val ttsMs = SystemClock.elapsedRealtime() - ttsStart
-            DiagnosticsStore.recordLatency(sttMs = sttMs, llmMs = llmMs, ttsMs = ttsMs)
+            DiagnosticsStore.recordLatency(
+                sttMs = sttMs,
+                llmMs = llmMs,
+                ttsMs = ttsMs,
+                wakeToListeningMs = wakeToListeningMs,
+                recordMs = recordMs,
+                llmLoadMs = llmLoadMs,
+                dispatchMs = dispatchMs,
+                ttsFirstAudioMs = tts.lastFirstAudioMs
+            )
         }
     }
 

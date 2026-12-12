@@ -124,6 +124,24 @@ class Prefs(context: Context) {
             prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, value).apply()
         }
 
+    var startOnBootEnabled: Boolean
+        get() = prefs.getBoolean(KEY_START_ON_BOOT, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_START_ON_BOOT, value).apply()
+        }
+
+    var alwaysListeningPromptShown: Boolean
+        get() = prefs.getBoolean(KEY_ALWAYS_LISTENING_PROMPT_SHOWN, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_ALWAYS_LISTENING_PROMPT_SHOWN, value).apply()
+        }
+
+    var wakeWasRunning: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_WAS_RUNNING, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_WAKE_WAS_RUNNING, value).apply()
+        }
+
     companion object {
         private const val PREFS_NAME = "jarvis_prefs"
         private const val KEY_PRIMARY_WAKE_NAME = "primary_wake_name"
@@ -140,6 +158,9 @@ class Prefs(context: Context) {
         private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+        private const val KEY_START_ON_BOOT = "start_on_boot"
+        private const val KEY_ALWAYS_LISTENING_PROMPT_SHOWN = "always_listening_prompt_shown"
+        private const val KEY_WAKE_WAS_RUNNING = "wake_was_running"
 
         private const val DEFAULT_PRIMARY_WAKE_NAME = "Hey Jarvis"
         private const val DEFAULT_TTS_VOICE = "en_US"

@@ -44,3 +44,12 @@ Target Device: Realme Narzo 90x (4 GB RAM, Android 15 / Realme UI) — and gener
 18. **Files & Docs**: `"Create file notes.txt with buy milk"`, `"Rename notes.txt to plan.txt"`, `"Create pdf report.pdf with summary"`, `"List files"`, `"Delete file plan.txt"` (confirm).
 19. **System Controls**: `"Turn on the torch"`, `"Turn off the torch"`, `"Set volume to 50"`, `"Set brightness to 70"`, `"DND on"`, `"DND off"`, `"Vibrate mode"`, `"Set alarm for 7:30 AM"`, `"Cancel alarm"`, `"Set timer for 1 minute"`, `"What is the battery?"`, `"What time is it?"`, `"Pause music"`, `"Next song"`.
 20. **50-Session Soak**: Run 50 consecutive fast-path commands (`"Torch on"` / `"Torch off"`) and verify no memory growth or UI freeze in Diagnostics.
+
+---
+
+## Fix-Pack Verification (Realme Narzo 90x / 4 GB RAM)
+21. **Native Build Flags & Stage Latencies**: Open Diagnostics → verify `Native:` shows `NDEBUG:armv8.2a+fp16+dotprod` for both `llama` and `whisper`. Run `"Turn on the torch"` and verify `LLM Load: 0 ms | LLM Gen: 0 ms` and total response < 2s after speech ends.
+22. **TTS Self-Test & Fallback**: Open Settings → Voice → tap **"Test voice"** → verify audible `"Voice check successful."` and status text reporting Piper + media volume. Mute media volume and tap **"Test voice"** → verify plain-word warning `"Media volume is 0 (muted)..."`.
+23. **Wake-Word Swipe-Away & Boot**: Enable Wake listener, swipe JARVIS away from Recents, say `"Hey Jarvis"` → verify wake-word still triggers. Optionally enable **"Start on boot (opt-in)"**, reboot, and verify wake service starts.
+24. **Default Assistant Power-Button Launch**: Open Settings → Permissions → **Default Digital Assistant** → Configure → select JARVIS. Long-press Power/Assistant button → verify JARVIS launches straight into Listening.
+25. **Dashboard UI Layout**: Expand Settings & Controls → verify grouped sections (`Permissions`, `Voice`, `Models`, `Safety`, `About`), single `Theme` row, horizontal `Setup Wizard` button, `Grant` buttons for Write Settings & DND Policy, and wrapping status pills with legend.

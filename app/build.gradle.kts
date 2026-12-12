@@ -144,10 +144,12 @@ abstract class VerifyNoForbiddenApisTask : DefaultTask() {
             Regex("""okhttp|retrofit|firebase|com\.google\.android\.gms""", RegexOption.IGNORE_CASE),
             Regex("""WorkManager|AlarmManager|JobScheduler|PeriodicWorkRequest|SCHEDULE_EXACT_ALARM|USE_EXACT_ALARM"""),
             Regex("""MediaProjection|ClipboardManager"""),
-            Regex("""QUERY_ALL_PACKAGES|READ_SMS|RECEIVE_SMS|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|android\.permission\.CAMERA|WAKE_LOCK|USE_FULL_SCREEN_INTENT|RECEIVE_BOOT_COMPLETED|android\.permission\.INTERNET"""),
+            Regex("""QUERY_ALL_PACKAGES|READ_SMS|RECEIVE_SMS|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|android\.permission\.CAMERA|WAKE_LOCK|USE_FULL_SCREEN_INTENT|android\.permission\.INTERNET"""),
             Regex("""porcupine|picovoice|\.ppn""", RegexOption.IGNORE_CASE),
             Regex("""delay\(16|delay\(1000 */ *60""")
         )
+
+        val bootRule = Regex("""RECEIVE_BOOT_COMPLETED|BOOT_COMPLETED""")
 
         val netRule = Regex("""java\.net|HttpURLConnection|URLEncoder|OkHttpClient|java\.net\.Socket|android\.webkit\.WebView|openConnection\(""")
         val logRule = Regex("""Log\.(e|w)\(""")
@@ -166,6 +168,12 @@ abstract class VerifyNoForbiddenApisTask : DefaultTask() {
                     if (rule.containsMatchIn(line)) {
                         violations.add("${file.path}:$lineNo:${rule.pattern}")
                     }
+                }
+                if (bootRule.containsMatchIn(line) &&
+                    !normPath.endsWith("/AndroidManifest.xml") &&
+                    !normPath.endsWith("/wake/BootReceiver.kt")
+                ) {
+                    violations.add("${file.path}:$lineNo:${bootRule.pattern}")
                 }
                 if (netRule.containsMatchIn(line)) {
                     violations.add("${file.path}:$lineNo:${netRule.pattern}")
@@ -222,7 +230,8 @@ abstract class VerifyNoForbiddenApisTask : DefaultTask() {
             "android.permission.WRITE_SETTINGS",
             "android.permission.ACCESS_NOTIFICATION_POLICY",
             "android.permission.MANAGE_EXTERNAL_STORAGE",
-            "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+            "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+            "android.permission.RECEIVE_BOOT_COMPLETED"
         )
         if (foundPerms != expectedPerms) {
             violations.add("${manifestFile.path}:1:permissions_mismatch found=$foundPerms expected=$expectedPerms")
@@ -331,6 +340,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
+    implementation("androidx.compose.material:material-icons-core")
 
     implementation(libs.kotlinx.coroutines.android)
 

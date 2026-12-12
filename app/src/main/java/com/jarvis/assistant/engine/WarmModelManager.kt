@@ -3,7 +3,6 @@ package com.jarvis.assistant.engine
 import android.content.ComponentCallbacks2
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -28,7 +27,8 @@ class WarmModelManager(
     private val llm: LlmEngine,
     private val tts: TtsEngine,
     private val scope: CoroutineScope,
-    private val idleTimeoutMsProvider: () -> Long = { DEFAULT_IDLE_TIMEOUT_MS }
+    private val idleTimeoutMsProvider: () -> Long = { DEFAULT_IDLE_TIMEOUT_MS },
+    private val keepSttAndTtsWarmProvider: () -> Boolean = { false }
 ) {
     private val loadMutex = Mutex()
     private val timerLock = Any()
@@ -47,14 +47,45 @@ class WarmModelManager(
         scheduleIdleRelease()
     }
 
-    suspend fun ensureAllLoaded() {
+    /**
+     * Loads Whisper + TTS in parallel without touching the LLM.
+     * Used when WakeWordService is enabled or before Layer A fast-path routing.
+     */
+    suspend fun ensureSttAndTtsLoaded() {
         cancelIdleTimer()
-        if (whisper.isLoaded && llm.isLoaded && _status.value == ModelStatus.Ready) {
+        if (whisper.isLoaded && tts.isLoaded) {
+            if (_status.value == ModelStatus.Unloaded) {
+                _status.value = ModelStatus.Ready
+            }
             return
         }
         loadMutex.withLock {
             cancelIdleTimer()
-            if (whisper.isLoaded && llm.isLoaded && _status.value == ModelStatus.Ready) {
+            _status.value = ModelStatus.Loading
+            try {
+                coroutineScope {
+                    val w = async { whisper.load() }
+                    val t = async { tts.load() }
+                    awaitAll(w, t)
+                }
+                _status.value = ModelStatus.Ready
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _status.value = ModelStatus.Error(t.message ?: "Model load failed")
+                throw t
+            }
+        }
+    }
+
+    suspend fun ensureAllLoaded() {
+        cancelIdleTimer()
+        if (whisper.isLoaded && llm.isLoaded && tts.isLoaded && _status.value == ModelStatus.Ready) {
+            return
+        }
+        loadMutex.withLock {
+            cancelIdleTimer()
+            if (whisper.isLoaded && llm.isLoaded && tts.isLoaded && _status.value == ModelStatus.Ready) {
                 return
             }
             _status.value = ModelStatus.Loading
@@ -87,6 +118,14 @@ class WarmModelManager(
         releaseNow()
     }
 
+    fun releaseLlmOnly() {
+        try {
+            llm.abort()
+            llm.release()
+        } catch (_: Throwable) {
+        }
+    }
+
     fun releaseNow() {
         cancelIdleTimer()
         try {
@@ -112,7 +151,12 @@ class WarmModelManager(
             idleJob?.cancel()
             idleJob = scope.launch {
                 delay(timeoutMs)
-                releaseNow()
+                if (keepSttAndTtsWarmProvider()) {
+                    // Keep Whisper and TTS loaded while wake service is enabled; unload LLM only.
+                    releaseLlmOnly()
+                } else {
+                    releaseNow()
+                }
             }
         }
     }

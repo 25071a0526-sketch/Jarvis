@@ -118,10 +118,15 @@ class FakeTtsEngine(
     private val _amplitude = MutableStateFlow(0f)
     override val amplitude: StateFlow<Float> = _amplitude.asStateFlow()
 
+    @Volatile
+    override var isLoaded: Boolean = false
+        private set
+
     val spokenTexts: MutableList<String> = mutableListOf()
 
     override suspend fun load() {
         if (loadError != null) throw loadError
+        isLoaded = true
         log.add("tts.load")
     }
 

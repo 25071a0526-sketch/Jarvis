@@ -40,7 +40,7 @@ class UiComponentsTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             composeRule.onNodeWithText("A11y").assertIsDisplayed()
             composeRule.onNodeWithText("Mic").assertIsDisplayed()
-            composeRule.onNodeWithText("Models").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("Models").assertIsDisplayed()
         }
     }
 }

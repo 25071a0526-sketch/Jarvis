@@ -1,6 +1,7 @@
 package com.jarvis.assistant.ui
 
 import android.Manifest
+import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -40,8 +41,10 @@ import com.jarvis.assistant.engine.ToolCall
 import com.jarvis.assistant.error.DiagnosticsStore
 import com.jarvis.assistant.session.SessionEffect
 import com.jarvis.assistant.session.SessionState
+import com.jarvis.assistant.session.SessionTrigger
 import com.jarvis.assistant.session.SessionViewModel
 import com.jarvis.assistant.ui.session.SessionScreen
+import com.jarvis.assistant.wake.WakeStatus
 import com.jarvis.assistant.wake.WakeWordBus
 import com.jarvis.assistant.wake.WakeWordService
 import kotlinx.coroutines.Dispatchers
@@ -58,18 +61,25 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         launchedFromWake = intent.getBooleanExtra(EXTRA_FROM_WAKE, false)
+        if (intent.action == Intent.ACTION_ASSIST) {
+            (application as JarvisApp).graph.orchestrator.startSession(SessionTrigger.PushToTalk)
+        }
     }
 
     override fun onStart() {
         super.onStart()
         val app = application as JarvisApp
         app.uiVisible = true
-        if (app.graph.prefs.wakeServiceEnabled &&
-            !WakeWordService.isRunning &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            WakeWordService.start(this)
+        val prefs = app.graph.prefs
+        if (prefs.wakeServiceEnabled && !WakeWordService.isRunning) {
+            if (prefs.wakeWasRunning) {
+                WakeWordBus.setStatus(WakeStatus.KilledBySystem)
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                WakeWordService.start(this)
+            }
         }
     }
 
@@ -94,12 +104,23 @@ class MainActivity : ComponentActivity() {
         val permRepo = graph.permissionRepo
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
+        if (intent?.action == Intent.ACTION_ASSIST) {
+            graph.orchestrator.startSession(SessionTrigger.PushToTalk)
+        }
+
         setContent {
             val context = LocalContext.current
             val lifecycleOwner = LocalLifecycleOwner.current
             val uiScope = rememberCoroutineScope()
 
             var wakeServiceEnabled by remember { mutableStateOf(prefs.wakeServiceEnabled) }
+            var startOnBootEnabled by remember { mutableStateOf(prefs.startOnBootEnabled) }
+            var showAlwaysListeningPrompt by remember {
+                mutableStateOf(
+                    prefs.onboardingCompleted && !prefs.alwaysListeningPromptShown && !prefs.wakeServiceEnabled
+                )
+            }
+            var testVoiceResult by remember { mutableStateOf<String?>(null) }
             var wakeNames by remember { mutableStateOf(prefs.wakeNames.sorted()) }
             var blockedCount by remember { mutableStateOf(prefs.secureBlocklist.size) }
             var sttLanguage by remember { mutableStateOf(prefs.sttLanguage) }
@@ -142,6 +163,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         wakeServiceEnabled = prefs.wakeServiceEnabled
+                        startOnBootEnabled = prefs.startOnBootEnabled
                         val currentNames = prefs.wakeNames.sorted()
                         wakeNames = currentNames
                         blockedCount = prefs.secureBlocklist.size
@@ -239,6 +261,7 @@ class MainActivity : ComponentActivity() {
             val chatBubbles by viewModel.chatBubbles.collectAsStateWithLifecycle()
             val timeline by viewModel.timeline.collectAsStateWithLifecycle()
             val wakeStatus by WakeWordBus.status.collectAsStateWithLifecycle()
+            val wakeStatusReason by WakeWordBus.statusReason.collectAsStateWithLifecycle()
             val permState by permRepo.state.collectAsStateWithLifecycle()
             val installerProgress by graph.installer.progress.collectAsStateWithLifecycle()
             val storeProgress by graph.modelStore.progress.collectAsStateWithLifecycle()
@@ -322,7 +345,11 @@ class MainActivity : ComponentActivity() {
                         modelProgress = combinedProgress,
                         modelStatus = modelStatus,
                         wakeStatus = wakeStatus,
+                        wakeStatusReason = wakeStatusReason,
                         wakeServiceEnabled = wakeServiceEnabled,
+                        startOnBootEnabled = startOnBootEnabled,
+                        showAlwaysListeningPrompt = showAlwaysListeningPrompt,
+                        testVoiceResult = testVoiceResult,
                         blockedCount = blockedCount,
                         wakeNames = wakeNames,
                         primaryWakeName = prefs.primaryWakeName,
@@ -357,6 +384,48 @@ class MainActivity : ComponentActivity() {
                                 prefs.wakeServiceEnabled = false
                                 wakeServiceEnabled = false
                                 WakeWordService.stop(context)
+                            }
+                        },
+                        onDismissAlwaysListeningPrompt = { enable ->
+                            prefs.alwaysListeningPromptShown = true
+                            showAlwaysListeningPrompt = false
+                            if (enable) {
+                                if (ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    toggleMicAndNotifLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                } else {
+                                    prefs.wakeServiceEnabled = true
+                                    wakeServiceEnabled = true
+                                    WakeWordService.start(context)
+                                }
+                            }
+                        },
+                        onToggleStartOnBoot = { enabled ->
+                            prefs.startOnBootEnabled = enabled
+                            startOnBootEnabled = enabled
+                        },
+                        onTestVoice = {
+                            testVoiceResult = "Testing voice…"
+                            uiScope.launch(Dispatchers.Default) {
+                                val (_, msg) = graph.tts.selfTest()
+                                testVoiceResult = msg
+                            }
+                        },
+                        onRequestDefaultAssistant = {
+                            try {
+                                val rm = getSystemService(RoleManager::class.java)
+                                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT) &&
+                                    !rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+                                ) {
+                                    settingsReturnLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT))
+                                } else {
+                                    settingsReturnLauncher.launch(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                                }
+                            } catch (_: Throwable) {
+                                settingsReturnLauncher.launch(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
                             }
                         },
                         onPushToTalk = viewModel::onPushToTalk,

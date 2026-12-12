@@ -13,6 +13,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,10 +31,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -52,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
@@ -66,7 +82,7 @@ import com.jarvis.assistant.permissions.PermissionState
 import com.jarvis.assistant.session.SessionState
 import com.jarvis.assistant.wake.WakeStatus
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     state: SessionState,
@@ -76,7 +92,11 @@ fun DashboardScreen(
     modelProgress: ModelInstallProgress,
     modelStatus: ModelStatus,
     wakeStatus: WakeStatus,
+    wakeStatusReason: String = "",
     wakeServiceEnabled: Boolean,
+    startOnBootEnabled: Boolean = false,
+    showAlwaysListeningPrompt: Boolean = false,
+    testVoiceResult: String? = null,
     blockedCount: Int,
     wakeNames: List<String>,
     primaryWakeName: String,
@@ -88,6 +108,10 @@ fun DashboardScreen(
     themeMode: String,
     isDebuggable: Boolean,
     onToggleWake: (Boolean) -> Unit,
+    onDismissAlwaysListeningPrompt: (enable: Boolean) -> Unit = {},
+    onToggleStartOnBoot: (Boolean) -> Unit = {},
+    onTestVoice: () -> Unit = {},
+    onRequestDefaultAssistant: () -> Unit = {},
     onPushToTalk: () -> Unit,
     onQuickCommand: (String) -> Unit,
     onRequestMic: () -> Unit,
@@ -137,19 +161,20 @@ fun DashboardScreen(
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Top Zone: Wake strip + Live 6-pill Status Card
+        // Top Zone: Real Wake Status Card + Wrapping 6-Pill Status Card with Legend
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val dotColor = if ((wakeStatus == WakeStatus.Active || wakeStatus == WakeStatus.Paused) &&
-                wakeServiceEnabled
-            ) {
-                primaryAmber
-            } else {
-                Color(0xFF8E8E93)
+            val wakeStateLabel = when (wakeStatus) {
+                WakeStatus.Active -> "Listening"
+                WakeStatus.Paused -> "Paused"
+                WakeStatus.Stopped -> "Stopped"
+                WakeStatus.KilledBySystem -> "Killed by system"
+                WakeStatus.Error -> "Unavailable"
             }
-            val zone1Text = if (wakeStatus == WakeStatus.Error) {
-                "Wake word unavailable"
-            } else {
-                "Wake: '$primaryWakeName'"
+            val wakeColor = when (wakeStatus) {
+                WakeStatus.Active -> JarvisTokens.StatusGreen
+                WakeStatus.Paused -> JarvisTokens.StatusAmber
+                WakeStatus.KilledBySystem, WakeStatus.Error -> JarvisTokens.StatusRed
+                WakeStatus.Stopped -> Color(0xFF8E8E93)
             }
 
             Surface(
@@ -161,28 +186,45 @@ fun DashboardScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = wakeStatus == WakeStatus.KilledBySystem) {
+                                showOemGuide = true
+                            }
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(9.dp)
                                 .clip(CircleShape)
-                                .background(dotColor)
+                                .background(wakeColor)
                         )
-                        Text(
-                            text = zone1Text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column {
+                            Text(
+                                text = "Wake: $wakeStateLabel ('$primaryWakeName')",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val sub = wakeStatusReason.ifBlank {
+                                if (wakeStatus == WakeStatus.Active) "Listening in background" else "Tap switch to enable"
+                            }
+                            Text(
+                                text = sub,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (wakeStatus == WakeStatus.KilledBySystem) JarvisTokens.StatusRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     Switch(
                         checked = wakeServiceEnabled,
@@ -192,58 +234,71 @@ fun DashboardScreen(
                 }
             }
 
-            // Live Status Card (Accessibility, Mic, Notifications, Overlay, Battery, Models)
+            // Live Status Card with FlowRow wrapping + legend
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    StatusPill(
-                        label = "A11y",
-                        color = when {
-                            permState.accessibilityConnected -> JarvisTokens.StatusGreen
-                            permState.accessibilityEnabledButNotConnected -> JarvisTokens.StatusAmber
-                            else -> JarvisTokens.StatusRed
-                        },
-                        onClick = onOpenAccessibilitySettings
-                    )
-                    StatusPill(
-                        label = "Mic",
-                        color = if (permState.microphone) JarvisTokens.StatusGreen else JarvisTokens.StatusRed,
-                        onClick = onRequestMic
-                    )
-                    StatusPill(
-                        label = "Notif",
-                        color = if (permState.notifications) JarvisTokens.StatusGreen else JarvisTokens.StatusAmber,
-                        onClick = onRequestNotifications
-                    )
-                    StatusPill(
-                        label = "Overlay",
-                        color = if (permState.overlay) JarvisTokens.StatusGreen else JarvisTokens.StatusAmber,
-                        onClick = onOpenOverlaySettings
-                    )
-                    StatusPill(
-                        label = "Battery",
-                        color = if (permState.batteryOptimizationExempt) JarvisTokens.StatusGreen else JarvisTokens.StatusAmber,
-                        onClick = onOpenBatterySettings
-                    )
-                    StatusPill(
-                        label = "Models",
-                        color = when {
-                            permState.modelsReady -> JarvisTokens.StatusGreen
-                            isPreparingModels -> JarvisTokens.StatusAmber
-                            else -> JarvisTokens.StatusRed
-                        },
-                        onClick = onImportModel
-                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StatusPill(
+                            label = "A11y",
+                            color = when {
+                                permState.accessibilityConnected -> JarvisTokens.StatusGreen
+                                permState.accessibilityEnabledButNotConnected -> JarvisTokens.StatusAmber
+                                else -> JarvisTokens.StatusRed
+                            },
+                            onClick = onOpenAccessibilitySettings
+                        )
+                        StatusPill(
+                            label = "Mic",
+                            color = if (permState.microphone) JarvisTokens.StatusGreen else JarvisTokens.StatusRed,
+                            onClick = onRequestMic
+                        )
+                        StatusPill(
+                            label = "Notif",
+                            color = if (permState.notifications) JarvisTokens.StatusGreen else JarvisTokens.StatusAmber,
+                            onClick = onRequestNotifications
+                        )
+                        StatusPill(
+                            label = "Overlay",
+                            color = if (permState.overlay) JarvisTokens.StatusGreen else JarvisTokens.StatusAmber,
+                            onClick = onOpenOverlaySettings
+                        )
+                        StatusPill(
+                            label = "Battery",
+                            color = if (permState.batteryOptimizationExempt) JarvisTokens.StatusGreen else JarvisTokens.StatusAmber,
+                            onClick = onOpenBatterySettings
+                        )
+                        StatusPill(
+                            label = "Models",
+                            color = when {
+                                permState.modelsReady -> JarvisTokens.StatusGreen
+                                isPreparingModels -> JarvisTokens.StatusAmber
+                                else -> JarvisTokens.StatusRed
+                            },
+                            onClick = onImportModel
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LegendDot(JarvisTokens.StatusGreen, "Ready")
+                        LegendDot(JarvisTokens.StatusAmber, "Recommended")
+                        LegendDot(JarvisTokens.StatusRed, "Missing")
+                    }
                 }
             }
         }
@@ -294,7 +349,7 @@ fun DashboardScreen(
             val borderColor = if (talkEnabled) primaryAmber else Color(0xFF55555C)
             Surface(
                 modifier = Modifier
-                    .size(164.dp)
+                    .size(160.dp)
                     .scale(pttScale)
                     .semantics { contentDescription = "Talk to JARVIS" },
                 shape = CircleShape,
@@ -347,7 +402,6 @@ fun DashboardScreen(
                     Text("Import model (.gguf / .bin)")
                 }
             } else {
-                // Quick-command chips + "What can I say?"
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -371,7 +425,7 @@ fun DashboardScreen(
             }
         }
 
-        // Bottom Zone: Access, Safety & Settings
+        // Bottom Zone: Grouped Settings (Permissions, Voice, Models, Safety, About)
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -389,7 +443,7 @@ fun DashboardScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (safetyExpanded) "▾ Access, Safety & Settings" else "▸ Access, Safety & Settings",
+                        text = if (safetyExpanded) "▾ Settings & Controls" else "▸ Settings & Controls",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface
@@ -409,163 +463,101 @@ fun DashboardScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(340.dp)
+                            .height(380.dp)
                             .verticalScroll(rememberScrollState())
                             .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val a11yText = when {
-                            permState.accessibilityConnected -> "Accessibility Service: Connected ✓"
-                            permState.accessibilityEnabledButNotConnected ->
-                                "Accessibility: Enabled in Settings, NOT connected (tap to toggle off/on)"
-                            else -> "Accessibility Service: Not enabled (tap to enable)"
-                        }
-                        Text(
-                            text = a11yText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (permState.accessibilityConnected) MaterialTheme.colorScheme.onSurfaceVariant else primaryAmber,
-                            modifier = Modifier
-                                .heightIn(min = 36.dp)
-                                .clickable { onOpenAccessibilitySettings() }
+                        // 1. PERMISSIONS
+                        SettingsGroupHeader("Permissions")
+                        SettingsActionRow(
+                            icon = Icons.Default.Settings,
+                            title = "Accessibility Service",
+                            value = when {
+                                permState.accessibilityConnected -> "Connected"
+                                permState.accessibilityEnabledButNotConnected -> "Enabled, not connected"
+                                else -> "Not enabled"
+                            },
+                            buttonLabel = if (permState.accessibilityConnected) "Open" else "Enable",
+                            onClick = onOpenAccessibilitySettings
                         )
-
                         if (!permState.accessibilityConnected) {
-                            Text(
-                                text = "Restricted settings? Tap for Android 13+ step guide",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = primaryAmber,
-                                modifier = Modifier.clickable { showRestrictedGuide = true }
-                            )
-                        }
-
-                        Text(
-                            text = "Write Settings: ${if (permState.writeSettings) "Granted" else "Tap"} | DND Policy: ${if (permState.notificationPolicyAccess) "Granted" else "Tap"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.clickable {
-                                if (!permState.writeSettings) onOpenWriteSettings() else onOpenDndSettings()
-                            }
-                        )
-                        Text(
-                            text = "All Files Access: ${if (permState.allFilesAccess) "Granted" else "Tap to grant"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.clickable { onOpenAllFilesSettings() }
-                        )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = onImportModel) {
-                                Text("Import Model", style = MaterialTheme.typography.labelSmall)
-                            }
-                            OutlinedButton(onClick = { showOemGuide = true }) {
-                                Text("OEM Guide", style = MaterialTheme.typography.labelSmall)
-                            }
-                            OutlinedButton(onClick = onOpenOnboarding) {
-                                Text("Setup Wizard", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-
-                        if (isDebuggable) {
-                            OutlinedButton(onClick = onOpenDiagnostics) {
-                                Text("Diagnostics (In-Memory)", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-
-                        val langLabel = if (hasMultilingualStt) {
-                            "STT Language: $sttLanguage (tap to cycle en/hi/auto)"
-                        } else {
-                            "STT Language: en (push ggml-base-q5_1.bin for Hindi/Hinglish)"
-                        }
-                        Text(
-                            text = langLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (hasMultilingualStt) primaryAmber else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.clickable(enabled = hasMultilingualStt) {
-                                val next = when (sttLanguage) {
-                                    "en" -> "hi"
-                                    "hi" -> "auto"
-                                    else -> "en"
-                                }
-                                onSelectSttLanguage(next)
-                            }
-                        )
-
-                        Text(
-                            text = "LLM Tier: $llmTierOverride (tap to cycle auto/0.5B/1.5B/3B)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = primaryAmber,
-                            modifier = Modifier.clickable {
-                                val next = when (llmTierOverride) {
-                                    "auto" -> "qwen2.5-0.5b"
-                                    "qwen2.5-0.5b" -> "qwen2.5-1.5b"
-                                    "qwen2.5-1.5b" -> "qwen2.5-3b"
-                                    else -> "auto"
-                                }
-                                onSelectLlmTier(next)
-                            }
-                        )
-
-                        Text(
-                            text = "Idle model unload: ${idleUnloadSec}s (tap to cycle) | Theme: $themeMode (tap)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = primaryAmber,
-                            modifier = Modifier.clickable { onCycleIdleUnload() }
-                        )
-                        Text(
-                            text = "Theme: $themeMode (tap to cycle dark/light/system)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = primaryAmber,
-                            modifier = Modifier.clickable { onCycleTheme() }
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Haptic feedback", style = MaterialTheme.typography.bodySmall)
-                            Switch(checked = hapticsEnabled, onCheckedChange = onToggleHaptics)
-                        }
-
-                        Text(
-                            text = "Model Engine: ${
-                                when (modelStatus) {
-                                    ModelStatus.Unloaded -> "Idle (Unloaded)"
-                                    ModelStatus.Loading -> "Loading…"
-                                    ModelStatus.Ready -> "Warm & Ready"
-                                    is ModelStatus.Error -> "Error"
-                                }
-                            }",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = newBlockedPkgInput,
-                                onValueChange = { newBlockedPkgInput = it },
-                                modifier = Modifier.weight(1f),
-                                singleLine = true,
-                                placeholder = { Text("Block package (e.g. com.example.pay)", style = MaterialTheme.typography.bodySmall) },
-                                textStyle = MaterialTheme.typography.bodySmall
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Button(
-                                onClick = {
-                                    val trimmed = newBlockedPkgInput.trim()
-                                    if (trimmed.isNotEmpty()) {
-                                        onAddBlockedPackage(trimmed)
-                                        newBlockedPkgInput = ""
-                                    }
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp)
+                            TextButton(
+                                onClick = { showRestrictedGuide = true },
+                                modifier = Modifier.heightIn(min = 40.dp)
                             ) {
-                                Text("Block")
+                                Text("Android 13+ Restricted settings guide")
                             }
                         }
+                        SettingsActionRow(
+                            icon = Icons.Default.Build,
+                            title = "Write Settings",
+                            value = if (permState.writeSettings) "Granted" else "Needed for brightness",
+                            buttonLabel = if (permState.writeSettings) "Granted ✓" else "Grant",
+                            onClick = onOpenWriteSettings
+                        )
+                        SettingsActionRow(
+                            icon = Icons.Default.Notifications,
+                            title = "Do Not Disturb Policy",
+                            value = if (permState.notificationPolicyAccess) "Granted" else "Needed for DND/Silent",
+                            buttonLabel = if (permState.notificationPolicyAccess) "Granted ✓" else "Grant",
+                            onClick = onOpenDndSettings
+                        )
+                        SettingsActionRow(
+                            icon = Icons.Default.Check,
+                            title = "All Files Access",
+                            value = if (permState.allFilesAccess) "Granted" else "Optional for shared docs",
+                            buttonLabel = if (permState.allFilesAccess) "Granted ✓" else "Grant",
+                            onClick = onOpenAllFilesSettings
+                        )
+                        SettingsActionRow(
+                            icon = Icons.Default.Phone,
+                            title = "Default Digital Assistant",
+                            value = "Launch via power-button long press",
+                            buttonLabel = "Configure",
+                            onClick = onRequestDefaultAssistant
+                        )
 
+                        HorizontalDivider()
+
+                        // 2. VOICE
+                        SettingsGroupHeader("Voice")
+                        SettingsActionRow(
+                            icon = Icons.Default.PlayArrow,
+                            title = "Test Voice Output",
+                            value = testVoiceResult ?: "Speak a sample sentence",
+                            buttonLabel = "Test voice",
+                            onClick = onTestVoice
+                        )
+                        SettingsSwitchRow(
+                            icon = Icons.Default.Refresh,
+                            title = "Start on boot (opt-in)",
+                            value = "Auto-start wake listener after reboot",
+                            checked = startOnBootEnabled,
+                            onCheckedChange = onToggleStartOnBoot
+                        )
+                        SettingsChevronRow(
+                            icon = Icons.Default.Settings,
+                            title = "Speech Language",
+                            value = if (hasMultilingualStt) sttLanguage else "en (push ggml-base-q5_1.bin for Hindi/Hinglish)",
+                            onClick = {
+                                if (hasMultilingualStt) {
+                                    val next = when (sttLanguage) {
+                                        "en" -> "hi"
+                                        "hi" -> "auto"
+                                        else -> "en"
+                                    }
+                                    onSelectSttLanguage(next)
+                                }
+                            }
+                        )
+                        SettingsSwitchRow(
+                            icon = Icons.Default.Settings,
+                            title = "Haptic feedback",
+                            value = "Vibrate on Talk / Stop",
+                            checked = hapticsEnabled,
+                            onCheckedChange = onToggleHaptics
+                        )
                         Text(
                             text = "Wake words: ${wakeNames.joinToString(", ")}",
                             style = MaterialTheme.typography.bodySmall,
@@ -604,10 +596,161 @@ fun DashboardScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+
+                        HorizontalDivider()
+
+                        // 3. MODELS
+                        SettingsGroupHeader("Models")
+                        SettingsChevronRow(
+                            icon = Icons.Default.Build,
+                            title = "Model Engine",
+                            value = when (modelStatus) {
+                                ModelStatus.Unloaded -> "Idle (Unloaded)"
+                                ModelStatus.Loading -> "Loading…"
+                                ModelStatus.Ready -> "Warm & Ready"
+                                is ModelStatus.Error -> "Error: ${modelStatus.message}"
+                            },
+                            onClick = onImportModel
+                        )
+                        SettingsChevronRow(
+                            icon = Icons.Default.Settings,
+                            title = "LLM Tier",
+                            value = llmTierOverride,
+                            onClick = {
+                                val next = when (llmTierOverride) {
+                                    "auto" -> "qwen2.5-0.5b"
+                                    "qwen2.5-0.5b" -> "qwen2.5-1.5b"
+                                    "qwen2.5-1.5b" -> "qwen2.5-3b"
+                                    else -> "auto"
+                                }
+                                onSelectLlmTier(next)
+                            }
+                        )
+                        SettingsChevronRow(
+                            icon = Icons.Default.Refresh,
+                            title = "Idle LLM Unload",
+                            value = "${idleUnloadSec}s",
+                            onClick = onCycleIdleUnload
+                        )
+                        OutlinedButton(
+                            onClick = onImportModel,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text("Import Model (.gguf / .bin)")
+                        }
+
+                        HorizontalDivider()
+
+                        // 4. SAFETY
+                        SettingsGroupHeader("Safety")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = newBlockedPkgInput,
+                                onValueChange = { newBlockedPkgInput = it },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                placeholder = { Text("Block package (e.g. com.example.pay)", style = MaterialTheme.typography.bodySmall) },
+                                textStyle = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = {
+                                    val trimmed = newBlockedPkgInput.trim()
+                                    if (trimmed.isNotEmpty()) {
+                                        onAddBlockedPackage(trimmed)
+                                        newBlockedPkgInput = ""
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Block")
+                            }
+                        }
+                        SettingsActionRow(
+                            icon = Icons.Default.Lock,
+                            title = "OEM Background Guide",
+                            value = "Realme / Oppo / Xiaomi / Samsung",
+                            buttonLabel = "View",
+                            onClick = { showOemGuide = true }
+                        )
+
+                        HorizontalDivider()
+
+                        // 5. ABOUT
+                        SettingsGroupHeader("About")
+                        SettingsChevronRow(
+                            icon = Icons.Default.Settings,
+                            title = "Theme",
+                            value = themeMode,
+                            onClick = onCycleTheme
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onOpenOnboarding,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Setup Wizard", maxLines = 1)
+                            }
+                            if (isDebuggable) {
+                                OutlinedButton(
+                                    onClick = onOpenDiagnostics,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Diagnostics", maxLines = 1)
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "100% Offline • Stateless • Zero Network",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showAlwaysListeningPrompt) {
+        AlertDialog(
+            onDismissRequest = { onDismissAlwaysListeningPrompt(false) },
+            title = { Text("Enable always-listening?") },
+            text = {
+                Text(
+                    "Allow JARVIS to listen for '$primaryWakeName' in the background so you can trigger commands hands-free."
+                )
+            },
+            confirmButton = {
+                Button(onClick = { onDismissAlwaysListeningPrompt(true) }) {
+                    Text("Enable")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onDismissAlwaysListeningPrompt(false) }) {
+                    Text("Not now")
+                }
+            }
+        )
     }
 
     if (showCapabilitiesSheet) {
@@ -691,6 +834,129 @@ fun DashboardScreen(
 }
 
 @Composable
+private fun SettingsGroupHeader(title: String) {
+    Text(
+        text = title.uppercase(),
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 4.dp)
+    )
+}
+
+@Composable
+private fun SettingsActionRow(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    buttonLabel: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                Text(
+                    value,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        OutlinedButton(onClick = onClick, modifier = Modifier.heightIn(min = 40.dp)) {
+            Text(buttonLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun SettingsChevronRow(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                Text(
+                    value,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                Text(value, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
 private fun StatusPill(
     label: String,
     color: Color,
@@ -722,6 +988,26 @@ private fun StatusPill(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
+    }
+}
+
+@Composable
+private fun LegendDot(color: Color, text: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
